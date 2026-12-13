@@ -39,3 +39,41 @@
 @media(max-width:1190px){[dir=rtl] .main-wrap{margin-right:209px}[dir=rtl] .profile{margin-right:-14px}.topbar-right{gap:12px}.breadcrumb>span{display:none}}
 @media(max-width:760px){.language-control select{width:105px;font-size:10px}.topbar-right{gap:8px}.auth-form-wrap{padding-top:82px}.auth-language{inset-block-start:20px;inset-inline-end:25px}[dir=rtl] .main-wrap{margin-right:0}[dir=rtl] .sidebar{transform:translateX(100%)}[dir=rtl] .sidebar.mobile-open{transform:translateX(0)}[dir=rtl] #toast{left:50%}.breadcrumb strong{max-width:130px;overflow:hidden;text-overflow:ellipsis}.page-head{gap:12px}.page-actions{flex-shrink:0}}
 @media(max-width:440px){.connection{display:none}.language-control select{max-width:31vw;width:102px}.language-control>.icon{display:none}.topbar .top-avatar{display:none}.breadcrumb strong{max-width:145px}.page-head h1{font-size:24px}.stat-value.compact{font-size:25px}}
+
+/* Administration forms and status controls */
+.tool-panel, .tool-form { display:grid; gap:16px; }
+.tool-panel { padding:22px; }
+.tool-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-block:8px; }
+.tool-row .btn { min-height:38px; height:auto; white-space:normal; }
+.tool-form label, .tool-panel label { display:grid; gap:6px; font-weight:600; }
+.tool-form label small, .traffic-totals, .session-item { font-weight:400; font-size:.82rem; color:var(--muted); overflow-wrap:anywhere; }
+.tool-form details label { margin-block-start:12px; }
+.tool-form :is(input,select), .tool-panel select { width:100%; min-width:0; padding:10px; border-radius:10px; border:1px solid var(--line); background:var(--surface,#fff); color:var(--ink); }
+.tool-form :is(p,code,.session-item) { overflow-wrap:anywhere; max-width:100%; }
+.tool-form > *, .tool-panel > * { min-width:0; }
+.tool-form { grid-template-columns:minmax(0,1fr); }
+.tool-form summary, .pick { cursor:pointer; }
+.peer-name input.pick { height:17px; width:17px; flex:none; accent-color:var(--green); }
+.traffic-totals { margin-block:12px; }
+@media (max-width:600px) {
+ .page-actions { flex-wrap:wrap; }
+ .page-actions .btn { min-width:fit-content; }
+ .tool-row .btn { flex:1 1 140px; }
+}
+html.night {
+  color-scheme:dark; --ink:#edf7f4; --muted:#abc2b9; --green:#8be1bd; --line:#324942;
+  --dark:#daeee8; --surface:#172a25; --lime:#28443b; --danger:#ff9d90; background:#101e1b;
+}
+.night :is(body,.main-wrap,main,.auth-page,.shell,.boot,footer) { background:#101e1b; color:var(--ink); }
+.night :is(.sidebar,.topbar,.panel,.stat-card,dialog,.auth-form-wrap,.auth-form,.auth-form-wrap form,.table-toolbar,.table-scroll,.peer-table,.peer-table tr,.table-note,.peer-summary,.modal-head,.modal-actions,.client-form-body,.client-form-footer,.profile,.event-row,.toggle-row,.resource,.page-head) { background:var(--surface); border-color:var(--line); color:var(--ink); }
+.night :is(h1,h2,h3,h4,strong,label,.brand,.breadcrumb,.stat-value,.page-head h1,.peer-details dd,.nav-item,.filter-tabs button,.text-btn,.icon-btn,summary,.resource,.key-label,.transfer,.transfer span) { color:var(--ink); }
+.night :is(p,small,dt,.mono,.toggle-description p,.page-head p,.stat-note,.session-item,.modal-subtitle,.table-note,.event-row span,.nav-label,.stat-top,.chart-x,.chart-y,.handshake,.peer-name .mono) { color:var(--muted); }
+.night :is(.secondary,.filter-tabs,input,select,textarea,.language-control,.search-box,.peer-details,.public-key,.modal-note,.nav-item.active,.nav-item:hover,.peer-table tr:hover,.sidebar-status,.filter-tabs button.selected,.badge.muted,.file-picker,.chart-locked,.chart-controls,.advanced-settings) { background:#223c34; color:var(--ink); border-color:#436156; }
+.night :is(.primary,.danger,.primary:hover) { color:#fff; background:#22664f; }
+.night :is(.danger,.danger:hover) { background:#a03636; }
+.night .red-text {color:var(--danger)}
+.night .icon-btn:hover { background:#314d44; }
+.night .qr-container {background:#fff}
+.night :is(th,td) { border-color:var(--line); }
+.night th { background:#223c34; color:var(--muted); }
+.night .auth-story :is(h1,p,small) {color:#f2fffa}

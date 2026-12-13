@@ -53,6 +53,29 @@ def main():
             raise RuntimeError('Administrator was lost')
 
     peer_id = (work / 'peer-id').read_text()
+    if action == 'features':
+        # The temporary host is reset after this test. Never log secrets.
+        key = dict(password=credentials['password'], passphrase=secrets.token_urlsafe(24))
+        saved = request('/api/backup', key)
+        profile = request('/api/peers/' + peer_id + '/config', raw=True)
+        data = dict(config=Path('/etc/wireguard/wg0.conf').read_text())
+        assert request('/api/import?preview=1', data)['Matched'] == 1
+        request('/api/import', data)
+        assert request('/api/peers/' + peer_id + '/config', raw=True) == profile
+        op = dict(ids=[peer_id])
+        request('/api/clients', dict(op, action='edit', name='Example', group='Test', quota=2**30))
+        request('/api/clients', dict(op, action='pause'))
+        assert not request('/api/snapshot')['peers'][0]['enabled']
+        request('/api/clients', dict(op, action='rotate'))
+        assert request('/api/peers/' + peer_id + '/config', raw=True) != profile
+        request('/api/clients', dict(op, action='resume'))
+        restore = dict(key, archive=saved['archive'])
+        assert request('/api/restore', restore)['count'] == 1
+        request('/api/restore', dict(restore, confirm=True))
+        assert request('/api/peers/' + peer_id + '/config', raw=True) == profile
+        assert any(s['current'] for s in request('/api/security')['sessions'])
+        print('PASS running import, group/quota edit, pause, key rotation, resume and encrypted restore')
+        return
     config = request('/api/peers/' + peer_id + '/config', raw=True)
     qr = request('/api/peers/' + peer_id + '/qr', raw=True)
     if not qr.startswith(b'\x89PNG\r\n\x1a\n'):
@@ -87,6 +110,9 @@ if __name__ == '__main__':
         main()
     except Exception as exc:
         # HTTP response bodies and control data can contain secrets.
-        print('Lifecycle API check failed: ' + type(exc).__name__
+        tb = exc.__traceback__
+        while tb.tb_next and tb.tb_next.tb_frame.f_code.co_filename == __file__:
+            tb = tb.tb_next
+        print('Lifecycle API check failed at line ' + str(tb.tb_lineno) + ' ' + type(exc).__name__
             + (' (HTTP ' + str(exc.code) + ')' if hasattr(exc, 'code') else ''), file=sys.stderr)
         sys.exit(1)

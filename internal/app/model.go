@@ -135,6 +135,11 @@ func validateDNS(dns string) error {
 }
 
 type Peer struct {
+	Group        string               `json:"group,omitempty"`
+	Keepalive    int                  `json:"keepalive,omitempty"`
+	Quota        uint64               `json:"quota,omitempty"`
+	QuotaPaused  bool                 `json:"quotaPaused,omitempty"`
+	Usage        Usage                `json:"usage,omitempty"`
 	ID           string               `json:"id"`
 	Name         string               `json:"name"`
 	Address      string               `json:"address"`
@@ -152,28 +157,36 @@ func (p Peer) expiredAt(now time.Time) bool {
 }
 
 type PeerView struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Address       string     `json:"address"`
-	PublicKey     string     `json:"publicKey"`
-	Enabled       bool       `json:"enabled"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	ExpiresAt     *time.Time `json:"expiresAt"`
-	HasConfig     bool       `json:"hasConfig"`
-	Status        string     `json:"status"`
-	Endpoint      string     `json:"endpoint"`
-	LastHandshake *time.Time `json:"lastHandshake"`
-	RxBytes       uint64     `json:"rxBytes"`
-	TxBytes       uint64     `json:"txBytes"`
-	RxRate        float64    `json:"rxRate"`
-	TxRate        float64    `json:"txRate"`
+	Group         string               `json:"group"`
+	Quota         uint64               `json:"quota"`
+	QuotaPaused   bool                 `json:"quotaPaused"`
+	Usage         Usage                `json:"usage"`
+	Options       *ClientConfigOptions `json:"options,omitempty"`
+	ID            string               `json:"id"`
+	Name          string               `json:"name"`
+	Address       string               `json:"address"`
+	PublicKey     string               `json:"publicKey"`
+	Enabled       bool                 `json:"enabled"`
+	CreatedAt     time.Time            `json:"createdAt"`
+	ExpiresAt     *time.Time           `json:"expiresAt"`
+	HasConfig     bool                 `json:"hasConfig"`
+	Status        string               `json:"status"`
+	Endpoint      string               `json:"endpoint"`
+	LastHandshake *time.Time           `json:"lastHandshake"`
+	RxBytes       uint64               `json:"rxBytes"`
+	TxBytes       uint64               `json:"txBytes"`
+	RxRate        float64              `json:"rxRate"`
+	TxRate        float64              `json:"txRate"`
 }
 
 type RuntimePeer struct {
-	PublicKey string
-	Endpoint  string
-	Handshake time.Time
-	Rx, Tx    uint64
+	PresharedKey string `json:"-"`
+	Address      string
+	Keepalive    int
+	PublicKey    string
+	Endpoint     string
+	Handshake    time.Time
+	Rx, Tx       uint64
 }
 
 type Point struct {
@@ -251,10 +264,10 @@ func publicFromPrivate(s string) (string, error) {
 }
 func validKey(s string) bool {
 	b, e := base64.StdEncoding.DecodeString(s)
-	return e == nil && len(b) == 32
+	return e == nil && len(b) == 32 && base64.StdEncoding.EncodeToString(b) == s
 }
 func validateCIDRs(s string) error {
-	if len(s) > 2048 || strings.TrimSpace(s) == "" {
+	if strings.ContainsAny(s, "\r\n\x00") || len(s) > 2048 || strings.TrimSpace(s) == "" {
 		return errors.New("Allowed IPs is empty or too long")
 	}
 	for _, v := range strings.Split(s, ",") {

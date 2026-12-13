@@ -119,27 +119,68 @@ func (s *Store) Peers() ([]Peer, error) {
 // The caller serializes control changes and restores the previous runtime config
 // if SQLite cannot commit after a successful WireGuard update.
 func (s *Store) SaveControl(server Server, peers []Peer) error {
+	return s.saveControl(server, peers, false)
+}
+func (s *Store) saveControl(server Server, peers []Peer, migrating bool) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if migrating {
+		if _, err = tx.Exec("INSERT INTO config(key,value) VALUES('migrated','true')"); err != nil {
+			return err
+		}
+	}
 	b, err := json.Marshal(server)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`UPDATE config SET value=? WHERE key='server'`, string(b)); err != nil {
+	if _, err = tx.Exec(`UPDATE config SET value=? WHERE key='server' AND value<>?`, string(b), string(b)); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`DELETE FROM peers`); err != nil {
+	rows, err := tx.Query("SELECT id,value FROM peers")
+	if err != nil {
 		return err
+	}
+	current := map[string]string{}
+	for rows.Next() {
+		var id, v string
+		if err = rows.Scan(&id, &v); err != nil {
+			rows.Close()
+			return err
+		}
+		current[id] = v
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+	pending := map[string]bool{}
+	for _, p := range peers {
+		if _, dup := pending[p.ID]; dup {
+			return errors.New("Duplicate client")
+		}
+		pending[p.ID] = true
+	}
+	for id := range current {
+		if _, keep := pending[id]; !keep {
+			if _, err = tx.Exec("DELETE FROM peers WHERE id=?", id); err != nil {
+				return err
+			}
+		}
 	}
 	for _, p := range peers {
 		b, err = json.Marshal(p)
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(`INSERT INTO peers(id,public_key,value) VALUES(?,?,?)`, p.ID, p.PublicKey, string(b)); err != nil {
+		if current[p.ID] == string(b) {
+			continue
+		}
+		if _, err = tx.Exec("INSERT INTO peers(id,public_key,value) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET public_key=excluded.public_key,value=excluded.value", p.ID, p.PublicKey, string(b)); err != nil {
 			return err
 		}
 	}

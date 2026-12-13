@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -9,13 +10,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"wireguard-simple/internal/app"
 	"wireguard-simple/internal/web"
 )
 
-var version = "0.4.16-dev"
+var version = "0.5.0-dev"
 
 func run() error {
 	mode := flag.String("mode", "live", "demo (no network changes) or live (Linux only)")
@@ -29,6 +31,8 @@ func run() error {
 	cert := flag.String("tls-cert", "", "TLS certificate file")
 	key := flag.String("tls-key", "", "TLS private key file")
 	allowHTTP := flag.Bool("allow-http", false, "deprecated compatibility flag; non-loopback listeners always use HTTPS")
+	resetOTP := flag.Bool("reset-totp", false, "disable TOTP while panel is stopped (local recovery)")
+	archive := flag.String("restore-vpn", "", "restore a VPN archive into a fresh directory; read passphrase from stdin")
 	resetAccess := flag.String("reset-panel-access", "", "reset panel policy to public, local, or lan, then exit (stop service first)")
 	prepareFirewall := flag.Bool("prepare-firewall", false, "configure supported local firewall port permissions")
 	prepareNetwork := flag.Bool("prepare-network", false, "prepare managed IPv4 interface, forwarding and NAT, then exit (root, live mode, stop panel first)")
@@ -94,6 +98,30 @@ func run() error {
 		return err
 	}
 	defer store.Close()
+	if *resetOTP {
+		return store.ResetTwoFactor()
+	}
+	if *archive != "" {
+		if *mode != "live" {
+			return fmt.Errorf("migration requires live mode")
+		}
+		cfg := filepath.Join(*configDir, *iface+".conf")
+		if _, e := os.Lstat(cfg); !os.IsNotExist(e) {
+			return fmt.Errorf("refusing to overwrite existing VPN configuration")
+		}
+		if _, e := os.Stat(filepath.Join("/sys/class/net", *iface)); !os.IsNotExist(e) {
+			return fmt.Errorf("refusing to replace an existing interface")
+		}
+		raw, e := os.ReadFile(*archive)
+		if e != nil {
+			return e
+		}
+		line, e := bufio.NewReader(os.Stdin).ReadString('\n')
+		if e != nil {
+			return fmt.Errorf("read a newline-terminated passphrase from stdin")
+		}
+		return store.RestoreFresh(string(raw), strings.TrimRight(line, "\r\n"), *iface)
+	}
 	actual, err := store.Server()
 	if err != nil {
 		return err

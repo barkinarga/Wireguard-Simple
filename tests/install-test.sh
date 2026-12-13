@@ -66,6 +66,12 @@ if [[ ${1:-} == --failed-update-worker ]]; then
   printf old-control > "$WGS_STATE_DIR/control.db"
   touch "$CASE_DIR/active" "$CASE_DIR/enabled"
   wgs_ready() { printf changed-control > "$WGS_STATE_DIR/control.db"; printf stale-journal > "$WGS_STATE_DIR/control.db-journal"; return 1; }
+  if [[ $2 == */partial ]]; then
+    cp() {
+      if [[ ${!#} == "$WGS_TEMP/previous-control.db" ]]; then printf old > "$WGS_TEMP/previous-control.db"; return 1; fi
+      command cp "$@"
+    }
+  fi
   trap wgs_finish EXIT
   wgs_install
   exit 0
@@ -201,6 +207,10 @@ mkdir "$TEST_DIR/no-start"
 )
 printf '%s\n' 'PASS no-start mode'
 
+mkdir "$TEST_DIR/partial"
+if bash "$0" --failed-update-worker "$TEST_DIR/partial" > "$TEST_DIR/partial-output" 2>&1; then exit 1; fi
+assert_equal "$(cat "$TEST_DIR/partial/state/control.db")" old-control
+printf '%s\n' 'PASS failed database copy never replaces the original'
 mkdir "$TEST_DIR/rollback"
 set +e
 bash "$0" --failed-update-worker "$TEST_DIR/rollback" > "$TEST_DIR/rollback-output" 2>&1
@@ -302,3 +312,19 @@ for transport in https http; do
   )
 done
 printf '%s\n' 'PASS self-signed HTTPS readiness and preserved loopback HTTP fallback'
+
+(
+  source "$ROOT/scripts/install.sh"
+  systemctl() { if [[ $1 == show ]]; then printf 'argv[]=wgsimple --listen=0.0.0.0:9443 ;'; fi; return 0; }
+  curl() { [[ ${!#} == https://127.0.0.1:9443/healthz ]]; }
+  sleep() { :; }
+  wgs_ready
+)
+mkdir "$TEST_DIR/loopback"
+(
+  prepare_case "$TEST_DIR/loopback"
+  wgs_arguments --local-panel
+  wgs_install > "$CASE_DIR/output"
+  grep -q -- '--listen 127.0.0.1:8787' "$WGS_UNIT_DIR/wgsimple.service"
+)
+printf '%s\n' 'PASS custom port readiness and local-only fresh installs'

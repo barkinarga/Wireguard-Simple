@@ -20,7 +20,13 @@ The compiled interface is embedded in the Go application. Your server needs **on
 
 **Early development release:** Linux CI covers builds, backend tests, installer scenarios, executable-package bootstrap across supported distribution families, and real UFW/firewalld integration with WireGuard traffic and HTTPS panel access in disposable containers. Server checks include an Ubuntu 26.04.1 ARM64 KVM VPN test and the Ubuntu 22.04.5 ARM64 legacy nftables compatibility fix. External-device connectivity, full-machine reboot recovery, SELinux enforcement, and resource use across target distributions still need end-to-end validation.
 
+## Client and account controls
+
+Version 0.5.0 adds optional TOTP, encrypted VPN backups, session controls, monthly quotas, client editing, key rotation, batch operations and connection diagnostics. See [security, backup and migration instructions](INSTALL.md#account-safety-and-maintenance).
+
 ## Installation
+
+For signed releases, [verify the downloaded file before running it](INSTALL.md#signed-packages-and-update-checks). Add `--local-panel` for a fresh loopback-only installation.
 
 Run this on a **supported Linux server** with systemd and `curl` available:
 
@@ -138,7 +144,7 @@ The Go application manages the VPN; VPN packets flow through Linux WireGuard. St
 
 ## Build from source
 
-Building on Linux requires **Go 1.26+ and Node.js**. CI currently uses Go 1.27.3 and Node.js 24. These build tools are not needed on the target server.
+Building on Linux requires **Go 1.26+ and Node.js**. CI currently uses Go 1.27.5 and Node.js 24. These build tools are not needed on the target server.
 
 ```bash
 sh scripts/build.sh

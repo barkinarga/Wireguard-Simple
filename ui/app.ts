@@ -4,12 +4,12 @@ import { clientAddressPreview, clientAddressIssue, normalizeClientAddress } from
 export {};
 type Settings = { historyEnabled: boolean; auditEnabled: boolean; metricsEnabled: boolean; retentionDays: number; budgetMB: number; sampleSeconds: number };
 type Server = { name: string; interface: string; address: string; endpoint: string; port: number; dns: string; allowedIPs: string; mtu: number; publicKey: string };
-type Peer = { id: string; name: string; address: string; publicKey: string; enabled: boolean; createdAt: string; expiresAt: string | null; hasConfig: boolean; status: string; endpoint: string; lastHandshake: string | null; rxBytes: number; txBytes: number; rxRate: number; txRate: number };
+type Peer = { group: string; quota: number; quotaPaused: boolean; usage: {daily:number;weekly:number;monthly:number}; options?: {endpoint?:string;allowedIPs?:string;dns?:string;port?:number;mtu?:number;persistentKeepalive?:number}; id: string; name: string; address: string; publicKey: string; enabled: boolean; createdAt: string; expiresAt: string | null; hasConfig: boolean; status: string; endpoint: string; lastHandshake: string | null; rxBytes: number; txBytes: number; rxRate: number; txRate: number };
 type Point = { time: string; rx: number; tx: number; active: number };
 type Event = { id: string; time: string; level: string; action: string; detail: string };
 type Resources = { appMemory: number; goroutines: number; hostMemoryTotal: number; hostMemoryUsed: number; diskFree: number; diskTotal: number; hostCPU: number; controlBytes: number; telemetryBytes: number };
 type Snapshot = { mode: string; version: string; startedAt: string; updatedAt: string; server: Server; settings: Settings; peers: Peer[]; points: Point[]; events: Event[]; resources: Resources; warnings: string[]; interfaceUp: boolean; historyPaused: boolean };
-type Session = { authenticated: boolean; setupRequired: boolean; mode: string; user: string; csrf: string };
+type Session = { mfa?: boolean; authenticated: boolean; setupRequired: boolean; mode: string; user: string; csrf: string };
 type View = 'overview' | 'peers' | 'activity' | 'storage' | 'settings';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -63,7 +63,19 @@ let peerFilter = 'all';
 let chartMode = 'live';
 let history: Point[] = [];
 let poll: ReturnType<typeof setInterval> | undefined;
-let refreshBusy = false;
+let refreshing: Promise<void> | undefined;
+let qrTimeout: ReturnType<typeof setTimeout>;
+let lastAlert = '';
+function authExpired(): void {
+  clearInterval(poll);
+  session.authenticated = false;
+  renderAuth();
+  const old=session;
+  void fetch('/api/session',{credentials:'same-origin'}).then(r=>r.ok?r.json():null).then(info=>{
+    if(old===session&&info&&!info.authenticated&&info.mfa!==old.mfa){old.mfa=info.mfa;renderAuth();}
+  }).catch(()=>{});
+}
+const selected = new Set<string>();
 let scrollIdleAt = 0;
 document.addEventListener('scroll', () => { scrollIdleAt = performance.now() + 250; }, { passive: true, capture: true });
 let failures = 0;
@@ -72,15 +84,30 @@ let qrBlob = '';
 
 async function api<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(path, { method, credentials: 'same-origin', headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(session?.csrf ? { 'X-CSRF-Token': session.csrf } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
-  if (!response.ok) { const error = await response.json().catch(() => ({ error: `${t("Request failed")} (${response.status})` })); if (response.status === 401 && session?.authenticated) { clearInterval(poll); session.authenticated = false; renderAuth(); } throw new Error(serverMessage(error.error ?? t("Request failed"))); }
+  if (!response.ok) { const error = await response.json().catch(() => ({ error: `${t("Request failed")} (${response.status})` })); if (response.status === 401 && session?.authenticated) { authExpired(); } throw new Error(serverMessage(error.error ?? t("Request failed"))); }
   return await response.json() as T;
 }
 function toast(message: string, error = false): void { const el = document.querySelector<HTMLDivElement>('#toast')!; el.textContent = message; el.className = `visible ${error ? 'error' : ''}`; clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.className = ''; }, 4500); }
 async function action(fn: () => Promise<void>): Promise<void> { try { await fn(); } catch (err) { toast(err instanceof Error ? err.message : t("Action failed"), true); } }
 async function refresh(force = false): Promise<void> {
-  if (refreshBusy || (document.hidden && !force)) return; refreshBusy = true;
+  if (refreshing) {
+    if (!force) return;
+    try { await refreshing; } catch { /* retry with a fresh snapshot */ }
+    return refresh(true);
+  }
+  if (!session?.authenticated || (document.hidden && !force)) return;
+  refreshing = loadSnapshot(force);
+  try { await refreshing; } finally { refreshing = undefined; }
+}
+async function loadSnapshot(force: boolean): Promise<void> {
+  const owner = session;
   try {
-    state = await api<Snapshot>('/api/snapshot'); failures = 0;
+    const result = await api<Snapshot>('/api/snapshot');
+    if (!owner.authenticated || owner !== session) return;
+    state = result; failures = 0;
+    const alert = [...state.events].reverse().find(e => e.level !== 'info' || ['auth.password','auth.revoke','backup.export'].includes(e.action));
+    if (alert && lastAlert && alert.id !== lastAlert) toast(serverMessage(alert.detail), true);
+    lastAlert = alert?.id || 'initial';
     if (!document.querySelector('.shell')) shell();
     const active = document.activeElement;
     const editing = active instanceof Element && Boolean(active.closest('input,textarea,select,button,a,[tabindex]')?.closest('#main'));
@@ -93,7 +120,7 @@ async function refresh(force = false): Promise<void> {
       window.scrollTo({ top, behavior: 'instant' });
     }
     updateChrome();
-  } catch (error) { failures++; updateChrome(); if (force) throw error; } finally { refreshBusy = false; }
+  } catch (error) { failures++; updateChrome(); if (force) throw error; }
 }
 function navigate(next: View): void { view = next; query = ''; chartMode = 'live'; location.hash = next; renderMain(); updateChrome(); document.querySelector('.sidebar')?.classList.remove('mobile-open'); document.querySelector('#mobile-menu')?.setAttribute('aria-expanded','false'); window.scrollTo(0, 0); }
 
@@ -139,12 +166,14 @@ function updateChrome(): void {
   document.querySelector('#version')!.textContent = `v${state.version.replace('-dev', '')}`;
   document.querySelector('#profile-user')!.textContent = state.mode === 'demo' ? t('Administrator') : session.user;
   const connection = document.querySelector<HTMLElement>('#connection')!;
-  const connectionState = `${language()}:${failures > 0}`;
+  const stale = Date.now() - Date.parse(state.updatedAt) > 90000 || state.warnings.some(w=>w.startsWith("Monitoring unavailable"));
+  connection.title = new Date(state.updatedAt).toLocaleString(locale());
+  const connectionState = `${language()}:${failures > 0}:${stale}`;
   if (connection.dataset.state !== connectionState) {
-    connection.innerHTML = failures ? `${icon('info')}${t("Reconnecting")}` : `<i class="live-dot"></i>${t("Live connection")}`;
+    connection.innerHTML = stale ? t('Stale data') : failures ? `${icon('info')}${t("Reconnecting")}` : `<i class="live-dot"></i>${t("Live connection")}`;
     connection.dataset.state = connectionState;
   }
-  document.querySelector('#connection')!.classList.toggle('offline', failures > 0);
+  document.querySelector('#connection')!.classList.toggle('offline', stale || failures > 0);
 }
 function pageHead(eyebrow: string, title: string, subtitle: string, buttons = ''): string { return `<div class="page-head"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${subtitle}</p></div><div class="page-actions">${buttons}</div></div>`; }
 function addButton(): string { return `<button class="btn primary" data-action="add">${icon('plus')}${t("Add client")}</button>`; }
@@ -186,10 +215,10 @@ function graph(points: Point[]): string {
 }
 function peerTable(peers: Peer[], compact = false): string {
   if (!peers.length) return empty('devices', query ? t("No matching clients") : t("Create your first connection"), query ? t("Try a different name or IP address.") : t("Add a client, download its configuration, and connect."), !query ? addButton() : '');
-  return `<div class="table-scroll"><table class="peer-table"><thead><tr><th>${t("CLIENT")}</th><th>${t("STATUS")}</th><th>${t("TRANSFER")}</th><th>${t("LAST HANDSHAKE")}</th><th class="align-right">${t("ACTIONS")}</th></tr></thead><tbody>${peers.map((p, i) => `<tr><td><div class="peer-name"><span class="device-avatar color-${i % 4}">${icon(/phone|pixel|iphone/i.test(p.name) ? 'devices' : /sunucu|server/i.test(p.name) ? 'server' : 'devices')}</span><div><strong>${esc(p.name)}</strong><span class="mono">${esc(p.address)}</span></div></div></td><td>${status(p)}</td><td><div class="transfer"><span>↓ ${bytes(p.rxBytes)}</span><small>↑ ${bytes(p.txBytes)}</small></div></td><td><span class="handshake">${ago(p.lastHandshake)}</span>${!compact && p.expiresAt ? `<small class="expires">${t('Expires: {date}', {date: date(p.expiresAt)})}</small>` : ''}</td><td><div class="row-actions"><button class="icon-btn" data-qr="${esc(p.id)}" aria-label="${esc(t('QR code for {name}', {name: p.name}))}" title="${t("QR code")}" ${!p.hasConfig ? 'disabled' : ''}>${icon('qr')}</button><button class="icon-btn" data-download="${esc(p.id)}" aria-label="${esc(t('Download configuration for {name}', {name: p.name}))}" title="${t("Download configuration")}" ${!p.hasConfig ? 'disabled' : ''}>${icon('down')}</button><button class="icon-btn" data-detail="${esc(p.id)}" aria-label="${esc(t('Details for {name}', {name: p.name}))}" title="${t("Client details")}">${icon('dots')}</button></div></td></tr>`).join('')}</tbody></table></div>`;
+  return `<div class="table-scroll"><table class="peer-table"><thead><tr><th>${t("CLIENT")}</th><th>${t("STATUS")}</th><th>${t("TRANSFER")}</th><th>${t("LAST HANDSHAKE")}</th><th class="align-right">${t("ACTIONS")}</th></tr></thead><tbody>${peers.map((p, i) => `<tr><td><div class="peer-name">${compact ? '' : '<input class="pick" type="checkbox" aria-label="' + esc(p.name) + '" value="' + esc(p.id) + '" ' + (selected.has(p.id) ? 'checked' : '') + '>'}<span class="device-avatar color-${i % 4}">${icon(/phone|pixel|iphone/i.test(p.name) ? 'devices' : /sunucu|server/i.test(p.name) ? 'server' : 'devices')}</span><div><strong>${esc(p.name)}</strong>${p.group ? "<small>"+esc(p.group)+"</small>" : ""}<span class="mono">${esc(p.address)}</span></div></div></td><td>${status(p)}</td><td><div class="transfer"><span>↓ ${bytes(p.rxBytes)}</span><small>↑ ${bytes(p.txBytes)}</small></div></td><td><span class="handshake">${ago(p.lastHandshake)}</span>${!compact && p.expiresAt ? `<small class="expires">${t('Expires: {date}', {date: date(p.expiresAt)})}</small>` : ''}</td><td><div class="row-actions"><button class="icon-btn" data-qr="${esc(p.id)}" aria-label="${esc(t('QR code for {name}', {name: p.name}))}" title="${t("QR code")}" ${!p.hasConfig ? 'disabled' : ''}>${icon('qr')}</button><button class="icon-btn" data-download="${esc(p.id)}" aria-label="${esc(t('Download configuration for {name}', {name: p.name}))}" title="${t("Download configuration")}" ${!p.hasConfig ? 'disabled' : ''}>${icon('down')}</button><button class="icon-btn" data-detail="${esc(p.id)}" aria-label="${esc(t('Details for {name}', {name: p.name}))}" title="${t("Client details")}">${icon('dots')}</button></div></td></tr>`).join('')}</tbody></table></div>`;
 }
 function peersPage(): string {
-  const peers = state.peers.filter(p => (peerFilter === 'all' || p.status === peerFilter) && `${p.name} ${p.address} ${p.endpoint}`.toLocaleLowerCase(locale()).includes(query.toLocaleLowerCase(locale())));
+  const peers = state.peers.filter(p => (peerFilter === 'all' || p.status === peerFilter) && `${p.group} ${p.name} ${p.address} ${p.endpoint}`.toLocaleLowerCase(locale()).includes(query.toLocaleLowerCase(locale())));
   return `${pageHead(t("CONNECTIONS"), t("Clients"), t("Add devices, manage access, and monitor connection status."), `<button class="btn secondary" data-action="import">${icon('upload')}${t("Import")}</button>${addButton()}`)}<div class="peer-summary"><span><i class="tiny-dot green-dot"></i><strong>${state.peers.filter(p => p.status === 'active').length}</strong> ${t("Active")}</span><span><i class="tiny-dot amber-dot"></i><strong>${state.peers.filter(p => p.status === 'idle').length}</strong> ${t("Idle")}</span><span><i class="tiny-dot gray-dot"></i><strong>${state.peers.filter(p => !p.enabled).length}</strong> ${t("Disabled")}</span></div><section class="panel"><div class="table-toolbar"><div class="filter-tabs">${[['all', t("All")], ['active', t("Active")], ['idle', t("Idle")], ['disabled', t("Disabled")]].map(([key, label]) => `<button class="${peerFilter === key ? 'selected' : ''}" data-filter="${key}">${label}${key === 'all' ? `<span>${state.peers.length}</span>` : ''}</button>`).join('')}</div><label class="search-box">${icon('search')}<input id="peer-search" placeholder="${t("Search name or IP address…")}" value="${esc(query)}" aria-label="${t("Search clients")}"/><kbd>/</kbd></label></div><div id="peer-table-wrap">${peerTable(peers)}</div><div class="table-note">${icon('info')}${t("Handshake activity is an estimate. Counters can reset when the interface is recreated.")}</div></section>`;
 }
 function eventList(events: Event[], compact = false): string {
@@ -204,14 +233,15 @@ function storagePage(): string {
 }
 function field(label: string, name: string, value: string | number, help = '', extra = ''): string { return `<label>${label}<input name="${name}" value="${esc(value)}" ${extra}/>${help ? `<small>${help}</small>` : ''}</label>`; }
 function panelAccessForm(): string {
-  return `<form id="panel-access-form" class="panel"><div class="panel-head"><div><h2>${t('Panel access')}</h2><p>${t('Control who can reach the management panel. VPN clients are unaffected.')}</p></div>${icon('shield')}</div><div class="form-grid"><label>${t('Access mode')}<select name="mode"><option value="public">${t('Public access')}</option><option value="local">${t('This server only')}</option><option value="lan">${t('Private networks only')}</option></select><small>${t('Private networks include VPN and LAN addresses; this is based on source IP, not location.')}</small></label><label>${t('IP allowlist')}<textarea name="allowlist" rows="4" maxlength="4096" placeholder="203.0.113.10&#10;10.0.0.0/8"></textarea><small>${t('Optional IPs or CIDRs, separated by commas or lines. Loopback is always allowed. Forwarded headers are ignored.')}</small></label></div><div class="policy-note">${t('HTTP is unencrypted. Use HTTPS on untrusted networks.')}</div><div class="panel-form-footer"><button class="btn primary" type="submit" disabled>${t('Save access')}</button></div></form>`;
+  return `<form id="panel-access-form" class="panel"><div class="panel-head"><div><h2>${t('Panel access')}</h2><p>${t('Control who can reach the management panel. VPN clients are unaffected.')}</p></div>${icon('shield')}</div><div class="form-grid"><label>${t('Access mode')}<select name="mode"><option value="public">${t('Public access')}</option><option value="local">${t('This server only')}</option><option value="lan">${t('Private networks only')}</option></select><small>${t('Private networks include VPN and LAN addresses; this is based on source IP, not location.')}</small></label><label>${t('IP allowlist')}<textarea name="allowlist" rows="4" maxlength="4096" placeholder="203.0.113.10&#10;10.0.0.0/8"></textarea><small>${t('Optional IPs or CIDRs, separated by commas or lines. Loopback is always allowed. Forwarded headers are ignored.')}</small></label></div><div class="policy-note">${location.protocol === 'https:' ? 'HTTPS' : t('HTTP is unencrypted. Use HTTPS on untrusted networks.')}</div><div class="panel-form-footer"><button class="btn primary" type="submit" disabled>${t('Save access')}</button></div></form>`;
 }
 function settingsPage(): string {
   const s = state.server;
-  return `${pageHead(t("CONFIGURATION"), t("Server settings"), t("Manage connection settings and administrator access."))}<div class="settings-layout"><div class="settings-primary"><form id="server-form" class="panel"><div class="panel-head"><div><h2>${t("WireGuard server")}</h2><p>${t("Configuration changes apply to the selected interface.")}</p></div><span class="badge muted mono">${esc(s.interface)}</span></div><div class="form-grid">${field(t("Server name"), 'name', s.name, '', 'required maxlength="64"')}${field('Endpoint', 'endpoint', s.endpoint, t("The public IP address or domain clients connect to."), 'placeholder="vpn.example.com"')}${field(t("VPN address"), 'address', s.address, t("Example: 10.64.0.1/24"), 'required')}${field(t("UDP port"), 'port', s.port, '', 'type="number" min="1" max="65535" required')}${field(t("DNS servers"), 'dns', s.dns, t("Comma-separated IP addresses."))}${field(t("Client Allowed IPs"), 'allowedIPs', s.allowedIPs, t("Example: 0.0.0.0/0 or private subnets."), 'required')}${field('MTU', 'mtu', s.mtu, t("Changing the address/MTU of a running interface requires maintenance."), 'type="number" min="1280" max="1500" required')}</div><div class="panel-form-footer"><button class="btn secondary" type="button" id="use-server-dns">${t("Use server DNS")}</button><button class="btn primary" type="submit">${icon('check')}${t("Apply server settings")}</button></div></form><section class="panel import-card"><span class="server-icon">${icon('upload')}</span><div><h3>${t("Have an existing WireGuard configuration?")}</h3><p>${t("Import interface and clients from a server .conf file. Executable hooks are rejected.")}</p></div><button class="btn secondary" data-action="import">${t("Import")}</button></section><form id="password-form" class="panel"><div class="panel-head"><div><h2>${t("Administrator password")}</h2><p>${state.mode === 'demo' ? t("Available on a live Linux installation.") : t("Changing the password signs out all administrator sessions.")}</p></div>${icon('lock')}</div><div class="form-grid"><label>${t("Current password")}<input name="current" type="password" autocomplete="current-password" required ${state.mode === 'demo' ? 'disabled' : ''}/></label><label>${t("New password")}<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required ${state.mode === 'demo' ? 'disabled' : ''}/><small>${t("At least 12 characters.")}</small></label></div><div class="panel-form-footer"><button class="btn secondary" ${state.mode === 'demo' ? 'disabled' : ''}>${t("Change password")}</button></div></form></div><aside class="settings-secondary"><section class="panel server-info-card"><span class="server-icon">${icon('shield')}</span><h3>${t("An independent management layer")}</h3><p>${t("Linux handles WireGuard traffic. Existing VPN connections stay up when the panel stops.")}</p><dl><div><dt>${t("Interface")}</dt><dd class="mono">${esc(s.interface)}</dd></div><div><dt>${t("Status")}</dt><dd>${state.interfaceUp ? t("Running") : t("Not ready")}</dd></div><div><dt>${t("Version")}</dt><dd>${esc(state.version)}</dd></div><div><dt>${t("Uptime")}</dt><dd>${duration(state.startedAt)}</dd></div></dl><label class="key-label">${t("SERVER PUBLIC KEY")}</label><code>${esc(s.publicKey)}</code><button class="text-btn" data-action="copy-key">${icon('copy')}${t("Copy public key")}</button></section>${state.mode !== 'demo' ? `<button class="btn secondary full" data-action="logout">${icon('logout')}${t("Sign out")}</button>` : ''}</aside></div>`;
+  return `${pageHead(t("CONFIGURATION"), t("Server settings"), t("Manage connection settings and administrator access."))}<div class="settings-layout"><div class="settings-primary"><form id="server-form" class="panel"><div class="panel-head"><div><h2>${t("WireGuard server")}</h2><p>${t("Configuration changes apply to the selected interface.")}</p></div><span class="badge muted mono">${esc(s.interface)}</span></div><div class="form-grid">${field(t("Server name"), 'name', s.name, '', 'required maxlength="64"')}${field('Endpoint', 'endpoint', s.endpoint, t("The public IP address or domain clients connect to."), 'placeholder="vpn.example.com"')}${field(t("VPN address"), 'address', s.address, t("Example: 10.64.0.1/24"), 'required')}${field(t("UDP port"), 'port', s.port, '', 'type="number" min="1" max="65535" required')}${field(t("DNS servers"), 'dns', s.dns, t("Comma-separated IP addresses."))}${field(t("Client Allowed IPs"), 'allowedIPs', s.allowedIPs, t("Example: 0.0.0.0/0 or private subnets."), 'required')}${field('MTU', 'mtu', s.mtu, t("Changing the address/MTU of a running interface requires maintenance."), 'type="number" min="1280" max="1500" required')}</div><div class="panel-form-footer"><button class="btn secondary" type="button" id="use-server-dns">${t("Use server DNS")}</button><button class="btn primary" type="submit">${icon('check')}${t("Apply server settings")}</button></div></form><section class="panel import-card"><span class="server-icon">${icon('upload')}</span><div><h3>${t("Have an existing WireGuard configuration?")}</h3><p>${t("Import interface and clients from a server .conf file. Executable hooks are rejected.")}</p></div><button class="btn secondary" data-action="import">${t("Import")}</button></section><form id="password-form" class="panel"><div class="panel-head"><div><h2>${t("Administrator password")}</h2><p>${state.mode === 'demo' ? t("Available on a live Linux installation.") : t("Changing the password signs out all administrator sessions.")}</p></div>${icon('lock')}</div><div class="form-grid"><label>${t("Current password")}<input name="current" type="password" autocomplete="current-password" required ${state.mode === 'demo' ? 'disabled' : ''}/></label><label>${t("New password")}<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="512" required ${state.mode === 'demo' ? 'disabled' : ''}/><small>${t("At least 12 characters.")}</small></label></div><div class="panel-form-footer"><button class="btn secondary" ${state.mode === 'demo' ? 'disabled' : ''}>${t("Change password")}</button></div></form></div><aside class="settings-secondary"><section class="panel server-info-card"><span class="server-icon">${icon('shield')}</span><h3>${t("An independent management layer")}</h3><p>${t("Linux handles WireGuard traffic. Existing VPN connections stay up when the panel stops.")}</p><dl><div><dt>${t("Interface")}</dt><dd class="mono">${esc(s.interface)}</dd></div><div><dt>${t("Status")}</dt><dd>${state.interfaceUp ? t("Running") : t("Not ready")}</dd></div><div><dt>${t("Version")}</dt><dd>${esc(state.version)}</dd></div><div><dt>${t("Uptime")}</dt><dd>${duration(state.startedAt)}</dd></div></dl><label class="key-label">${t("SERVER PUBLIC KEY")}</label><code>${esc(s.publicKey)}</code><button class="text-btn" data-action="copy-key">${icon('copy')}${t("Copy public key")}</button></section>${state.mode !== 'demo' ? `<button class="btn secondary full" data-action="logout">${icon('logout')}${t("Sign out")}</button>` : ''}</aside></div>`;
 }
 
 function bindMain(): void {
+  bindTools();
   if (view === 'settings') {
     document.querySelector('.settings-primary')?.insertAdjacentHTML('afterbegin', panelAccessForm());
     const form = document.querySelector<HTMLFormElement>('#panel-access-form')!;
@@ -230,7 +260,8 @@ function bindMain(): void {
       const f = new FormData(form);
       const policy = { mode: String(f.get('mode')), allowlist: String(f.get('allowlist')).split(/[\s,]+/).filter(Boolean) };
       confirmDialog(t('Save panel access?'), t('Access changes may disconnect you. Keep SSH access available for recovery.'), t('Save access'), async () => {
-        await api('/api/panel-access', 'PUT', policy);
+        const result = await api<{temporary?: boolean}>('/api/panel-access', 'PUT', policy);
+        if (result.temporary) { closeDialog(); toast(t('Temporary access rule expires in 60 seconds'), true); return; }
         closeDialog(); toast(t('Panel access saved'));
       });
     });
@@ -241,6 +272,7 @@ function bindMain(): void {
     document.querySelector('#storage-form > .panel')?.insertAdjacentHTML('afterend', `<section class="panel"><div class="panel-head"><div><h2>${t("Metrics access")}</h2><p>${t("Create a separate, read-only access token for Prometheus.")}</p></div>${icon('pulse')}</div><div class="metrics-info"><code>/metrics</code><p>${t("Add the Bearer token to your monitoring system. It can only read metrics.")}</p><button class="btn secondary" type="button" id="create-metrics-token">${t("Create / rotate access token")}</button></div></section>`);
     document.querySelector('#create-metrics-token')?.addEventListener('click', () => action(async () => {
       const result = await api<{ token: string }>('/api/metrics-token', 'POST');
+      if (!session.authenticated || document.hidden) return;
       openDialog(t("Metrics access token"), `<p class="modal-subtitle">${t("Shown only once. Creating a new token invalidates the previous token.")}</p><code class="public-key">${esc(result.token)}</code><div class="modal-note metrics-note">${icon('lock')}${t("Read-only metrics access. Cannot perform management actions.")}</div><div class="modal-actions"><button class="btn primary" id="copy-metrics-token">${icon('copy')}${t("Copy token")}</button></div>`);
       modal.querySelector('#copy-metrics-token')!.addEventListener('click', () => action(async () => { await navigator.clipboard.writeText(result.token); toast(t("Metrics token copied")); }));
     }));
@@ -253,7 +285,7 @@ function bindMain(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-filter]').forEach(el => el.addEventListener('click', () => { peerFilter = el.dataset.filter!; renderMain(); }));
   document.querySelector<HTMLInputElement>('#peer-search')?.addEventListener('input', event => {
     query = (event.target as HTMLInputElement).value;
-    const peers = state.peers.filter(p => (peerFilter === 'all' || p.status === peerFilter) && `${p.name} ${p.address} ${p.endpoint}`.toLocaleLowerCase(locale()).includes(query.toLocaleLowerCase(locale())));
+    const peers = state.peers.filter(p => (peerFilter === 'all' || p.status === peerFilter) && `${p.group} ${p.name} ${p.address} ${p.endpoint}`.toLocaleLowerCase(locale()).includes(query.toLocaleLowerCase(locale())));
     document.querySelector('#peer-table-wrap')!.innerHTML = peerTable(peers);
     document.querySelectorAll<HTMLButtonElement>('#peer-table-wrap [data-qr]').forEach(el => el.addEventListener('click', () => action(() => qrDialog(el.dataset.qr!))));
     document.querySelectorAll<HTMLButtonElement>('#peer-table-wrap [data-download]').forEach(el => el.addEventListener('click', () => action(() => downloadConfig(el.dataset.download!))));
@@ -272,7 +304,7 @@ function bindMain(): void {
     const input = document.querySelector<HTMLInputElement>('#server-form [name="dns"]');
     if (input) input.value = defaults.dns;
   }));
-  document.querySelector<HTMLFormElement>('#server-form')?.addEventListener('submit', event => { event.preventDefault(); const form = event.currentTarget as HTMLFormElement; void submitForm(form, async () => { const f = new FormData(form); await api('/api/server', 'PUT', { ...state.server, name: String(f.get('name')), endpoint: String(f.get('endpoint')).trim(), address: String(f.get('address')).trim(), port: Number(f.get('port')), dns: String(f.get('dns')), allowedIPs: String(f.get('allowedIPs')), mtu: Number(f.get('mtu')) }); await refresh(true); toast(state.mode === 'demo' ? t("Demo server settings updated") : t("Server settings applied")); }); });
+  document.querySelector<HTMLFormElement>('#server-form')?.addEventListener('submit', event => { event.preventDefault(); const form = event.currentTarget as HTMLFormElement; void submitForm(form, async () => { const f = new FormData(form); if (Number(f.get('port')) !== state.server.port && !confirm(t('Check provider firewall and update existing clients. Continue?'))) return; await api('/api/server', 'PUT', { ...state.server, name: String(f.get('name')), endpoint: String(f.get('endpoint')).trim(), address: String(f.get('address')).trim(), port: Number(f.get('port')), dns: String(f.get('dns')), allowedIPs: String(f.get('allowedIPs')), mtu: Number(f.get('mtu')) }); await refresh(true); toast(state.mode === 'demo' ? t("Demo server settings updated") : t("Server settings applied")); }); });
   document.querySelector<HTMLFormElement>('#password-form')?.addEventListener('submit', event => { event.preventDefault(); const form = event.currentTarget as HTMLFormElement; void submitForm(form, async () => { const f = new FormData(form); await api('/api/password', 'POST', { current: f.get('current'), password: f.get('password') }); clearInterval(poll); session.authenticated = false; renderAuth(); toast(t("Password changed. Sign in again.")); }); });
 }
 async function submitForm(form: HTMLFormElement, fn: () => Promise<void>): Promise<void> {
@@ -299,10 +331,10 @@ async function submitForm(form: HTMLFormElement, fn: () => Promise<void>): Promi
   }
 }
 function openDialog(title: string, content: string, cls = ''): void {
-  if (modal.open) modal.close(); modal.className = cls; modal.innerHTML = `<div class="modal-head"><div><div class="eyebrow">WIREGUARD SIMPLE</div><h2 id="modal-title">${title}</h2></div><button class="icon-btn" id="close-modal" aria-label="${t("Close dialog")}">${icon('close')}</button></div>${content}`;
+  if (!session?.authenticated) return; clearTimeout(qrTimeout); if (modal.open) modal.close(); modal.className = cls; modal.innerHTML = `<div class="modal-head"><div><div class="eyebrow">WIREGUARD SIMPLE</div><h2 id="modal-title">${title}</h2></div><button class="icon-btn" id="close-modal" aria-label="${t("Close dialog")}">${icon('close')}</button></div>${content}`;
   modal.querySelector('#close-modal')!.addEventListener('click', closeDialog); modal.showModal();
 }
-function closeDialog(): void { modal.close(); if (qrBlob) { URL.revokeObjectURL(qrBlob); qrBlob = ''; } modal.innerHTML = ''; }
+function closeDialog(): void { clearTimeout(qrTimeout); modal.close(); if (qrBlob) { URL.revokeObjectURL(qrBlob); qrBlob = ''; } modal.innerHTML = ''; }
 modal.addEventListener('cancel', event => { event.preventDefault(); closeDialog(); });
 modal.addEventListener('click', event => { if (event.target === modal) { const box = modal.getBoundingClientRect(); if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) closeDialog(); } });
 function createDialog(): void {
@@ -381,6 +413,7 @@ function createDialog(): void {
 function detailDialog(id: string): void {
   const p = state.peers.find(p => p.id === id); if (!p) return;
   openDialog(esc(p.name), `<div class="detail-status">${status(p)}<span class="mono">${esc(p.address)}</span></div><dl class="peer-details"><div><dt>${t("Last handshake")}</dt><dd>${ago(p.lastHandshake)}</dd></div><div><dt>${t("Received / sent")}</dt><dd>${bytes(p.rxBytes)} / ${bytes(p.txBytes)}</dd></div><div><dt>Endpoint</dt><dd class="mono">${esc(p.endpoint || t("Not known yet"))}</dd></div><div><dt>${t("Access expiry")}</dt><dd>${p.expiresAt ? new Date(p.expiresAt).toLocaleString(locale()) : t("Unlimited")}</dd></div></dl><label class="key-label">${t("CLIENT PUBLIC KEY")}</label><code class="public-key">${esc(p.publicKey)}</code>${!p.hasConfig ? `<p class="modal-subtitle">${t("This client was imported without its private key. QR codes and configurations cannot be generated.")}</p>` : ''}<div class="detail-downloads"><button class="btn secondary" id="detail-qr" ${!p.hasConfig ? 'disabled' : ''}>${icon('qr')}${t("QR code")}</button><button class="btn primary" id="detail-download" ${!p.hasConfig ? 'disabled' : ''}>${icon('down')}${t("Configuration")}</button></div><div class="detail-danger"><button class="text-btn" id="toggle-peer">${icon(p.enabled ? 'pause' : 'play')}${p.enabled ? t("Pause access") : t("Enable access")}</button><button class="text-btn red-text" id="delete-peer">${icon('trash')}${t("Delete client")}</button></div>`);
+  bindPeerTools(p);
   modal.querySelector('#detail-qr')!.addEventListener('click', () => action(() => qrDialog(id)));
   modal.querySelector('#detail-download')!.addEventListener('click', () => action(() => downloadConfig(id)));
   modal.querySelector('#toggle-peer')!.addEventListener('click', () => action(async () => { await api(`/api/peers/${id}`, 'PATCH', { enabled: !p.enabled }); closeDialog(); await refresh(true); toast(p.enabled ? t("Client access paused") : t("Client enabled")); }));
@@ -388,24 +421,35 @@ function detailDialog(id: string): void {
 }
 async function qrDialog(id: string): Promise<void> {
   const p = state.peers.find(p => p.id === id); if (!p) return;
-  const response = await fetch(`/api/peers/${id}/qr`, { credentials: 'same-origin' }); if (!response.ok) { const error = await response.json(); throw new Error(serverMessage(error.error)); }
-  if (qrBlob) URL.revokeObjectURL(qrBlob); qrBlob = URL.createObjectURL(await response.blob());
-  openDialog(t("Connect your device"), `<p class="modal-subtitle">${esc(t('Open WireGuard on {name} and scan the QR code.', {name: p.name}))}</p><div class="qr-container"><img src="${qrBlob}" alt="${esc(t('WireGuard configuration QR code for {name}', {name: p.name}))}" width="280" height="280"/></div><p class="qr-warning">${icon('lock')}${t("This QR code contains the device access key. Do not share it.")}</p><div class="modal-actions"><button class="btn secondary" id="qr-download">${icon('down')}${t("Download as file")}</button><button class="btn primary" id="qr-done">${t("Done")}</button></div>`, 'qr-modal');
+  const owner=session;
+  const response = await fetch(`/api/peers/${id}/qr`, { credentials: 'same-origin' }); if (response.status === 401) { session.authenticated = false; renderAuth(); } if (!response.ok) { const error = await response.json(); throw new Error(serverMessage(error.error)); }
+  const blob = await response.blob();
+  if (owner!==session || !session.authenticated || document.hidden) return;
+  if (qrBlob) URL.revokeObjectURL(qrBlob); qrBlob = URL.createObjectURL(blob);
+  openDialog(t("Connect your device"), `<p class="modal-subtitle">${esc(t('Open WireGuard on {name} and scan the QR code.', {name: p.name}))}</p><p>${t("Closes after 60 seconds")}</p><div class="qr-container"><img src="${qrBlob}" alt="${esc(t('WireGuard configuration QR code for {name}', {name: p.name}))}" width="280" height="280"/></div><p class="qr-warning">${icon('lock')}${t("This QR code contains the device access key. Do not share it.")}</p><div class="modal-actions"><button class="btn secondary" id="qr-download">${icon('down')}${t("Download as file")}</button><button class="btn primary" id="qr-done">${t("Done")}</button></div>`, 'qr-modal');
+  qrTimeout = setTimeout(closeDialog, 60000);
   modal.querySelector('#qr-done')!.addEventListener('click', closeDialog); modal.querySelector('#qr-download')!.addEventListener('click', () => action(() => downloadConfig(id)));
 }
 function download(blob: Blob, filename: string): void { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
-async function downloadConfig(id: string): Promise<void> { const response = await fetch(`/api/peers/${id}/config`, { credentials: 'same-origin' }); if (!response.ok) { const error = await response.json(); throw new Error(serverMessage(error.error)); } download(await response.blob(), `wireguard-${id}.conf`); toast(t("Configuration downloaded")); }
+async function downloadConfig(id: string): Promise<void> { const response = await fetch(`/api/peers/${id}/config`, { credentials: 'same-origin' }); if (response.status === 401) { session.authenticated = false; renderAuth(); } if (!response.ok) { const error = await response.json(); throw new Error(serverMessage(error.error)); } download(await response.blob(), `wireguard-${id}.conf`); toast(t("Configuration downloaded")); }
 function confirmDialog(title: string, text: string, label: string, fn: () => Promise<void>): void { openDialog(title, `<p class="modal-subtitle">${text}</p><div class="modal-actions"><button class="btn secondary" id="cancel-confirm">${t("Cancel")}</button><button class="btn danger" id="confirm-action">${label}</button></div>`); modal.querySelector('#cancel-confirm')!.addEventListener('click', closeDialog); modal.querySelector<HTMLButtonElement>('#confirm-action')!.addEventListener('click', event => { const button = event.currentTarget as HTMLButtonElement; button.disabled = true; void action(fn).finally(() => { button.disabled = false; }); }); }
 function importDialog(): void {
-  openDialog(t("Import server configuration"), `<p class="modal-subtitle">${t("Select a server .conf file or paste its contents. This replaces the current client list.")}</p><form id="import-form"><label class="file-picker">${icon('upload')}<span>${t("Choose a .conf file")}</span><input id="import-file" type="file" accept=".conf,.txt"/></label><label class="textarea-label">${t("Server configuration")}<textarea name="config" rows="9" spellcheck="false" placeholder="[Interface]&#10;PrivateKey = …&#10;Address = 10.64.0.1/24&#10;ListenPort = 51820" required></textarea></label><label class="checkbox-row"><input type="checkbox" required/><span>${t("I understand that the current client list will be replaced.")}</span></label><div class="modal-note">${icon('shield')}${t("Hooks and commands are rejected. Server files do not contain client private keys.")}</div><div class="modal-actions"><button class="btn secondary" type="button" id="import-cancel">${t("Cancel")}</button><button class="btn primary" type="submit">${t("Import")}</button></div></form>`, 'wide-modal');
+  openDialog(t("Import server configuration"), `<p class="modal-subtitle">${t("Review matching clients before import")}</p><form id="import-form"><label class="file-picker">${icon('upload')}<span>${t("Choose a .conf file")}</span><input id="import-file" type="file" accept=".conf,.txt"/></label><label class="textarea-label">${t("Server configuration")}<textarea name="config" rows="9" spellcheck="false" placeholder="[Interface]&#10;PrivateKey = …&#10;Address = 10.64.0.1/24&#10;ListenPort = 51820" required></textarea></label><label class="checkbox-row"><input type="checkbox" required/><span>${t("Keep matching keys and access limits")}</span></label><div class="modal-note">${icon('shield')}${t("Hooks and commands are rejected. Server files do not contain client private keys.")}</div><div class="modal-actions"><button class="btn secondary" type="button" id="import-cancel">${t("Cancel")}</button><button class="btn primary" type="submit">${t("Import")}</button></div></form>`, 'wide-modal');
   modal.querySelector('#import-cancel')!.addEventListener('click', closeDialog);
   modal.querySelector<HTMLInputElement>('#import-file')!.addEventListener('change', event => { const file = (event.target as HTMLInputElement).files?.[0]; if (!file) return; void action(async () => { if (file.size > 256 * 1024) throw new Error(t("File must be at most 256 KB")); modal.querySelector<HTMLTextAreaElement>('textarea')!.value = await file.text(); }); });
-  modal.querySelector<HTMLFormElement>('#import-form')!.addEventListener('submit', event => { event.preventDefault(); const form = event.currentTarget as HTMLFormElement; void submitForm(form, async () => { await api('/api/import', 'POST', { config: new FormData(form).get('config') }); closeDialog(); await refresh(true); toast(t("Configuration imported")); }); });
+  modal.querySelector<HTMLFormElement>('#import-form')!.addEventListener('submit', event => { event.preventDefault(); const form = event.currentTarget as HTMLFormElement; void submitForm(form, async () => { const body = {config:new FormData(form).get('config')};
+    const preview = await api<{Added:number; Matched:number; Retained:number}>('/api/import?preview=1','POST',body);
+    confirmDialog(t('Import'), t('New')+' '+preview.Added+' · '+t('Matched')+' '+preview.Matched+' · '+t('Disabled')+' '+preview.Retained,t('Import'), async () => {
+      await api('/api/import','POST',body); closeDialog(); await refresh(true); toast(t("Configuration imported"));
+    }); }); });
 }
 
 function renderAuth(): void {
+  closeDialog(); clearInterval(poll); selected.clear(); history = []; lastAlert = ''; query = '';
+  state = undefined!;
+  session.csrf = '';
   const setup = session.setupRequired;
-  app.innerHTML = `<div class="auth-page"><aside class="auth-story"><div class="auth-wordmark"><img src="/favicon.svg" alt=""/>wireguard simple</div><div><h1>WireGuard Simple</h1><p>${t("WireGuard management, live visibility, and optional recording. One lightweight application.")}</p><div class="auth-features"><span>${icon('shield')}${t("Independent keys")}</span><span>${icon('pulse')}${t("Live monitoring")}</span><span>${icon('leaf')}${t("Bounded resource use")}</span></div></div><small>${t("WireGuard Simple · Independent VPN management")}</small></aside><section class="auth-form-wrap"><div class="auth-language">${languageControl()}</div><form id="auth-form"><span class="auth-lock">${icon('lock')}</span><div class="eyebrow">${setup ? t("FIRST-TIME SETUP") : t("ADMINISTRATOR ACCESS")}</div><h2>${setup ? t("Set up your console.") : t("Welcome back.")}</h2><p>${setup ? t("Create the first administrator account with the server's private setup token.") : t("Sign in to manage your network.")}</p>${setup ? `<label>${t("Setup token")}<input name="token" type="password" autocomplete="off" required/><small>${t("In the setup-token file in the server data directory.")}</small></label>` : ''}<label>${t("Username")}<input name="username" autocomplete="username" maxlength="40" required/></label><label>${t("Password")}<input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="12"' : ''} maxlength="256" required/>${setup ? `<small>${t("Use at least 12 characters.")}</small>` : ''}</label><button type="submit" class="btn primary full">${setup ? t("Create administrator account") : t("Sign in")}${icon('arrow')}</button><div class="auth-security">${icon('shield')}${t("Access is restricted to your administrator account.")}</div></form></section></div>`;
+  app.innerHTML = `<div class="auth-page"><aside class="auth-story"><div class="auth-wordmark"><img src="/favicon.svg" alt=""/>wireguard simple</div><div><h1>WireGuard Simple</h1><p>${t("WireGuard management, live visibility, and optional recording. One lightweight application.")}</p><div class="auth-features"><span>${icon('shield')}${t("Independent keys")}</span><span>${icon('pulse')}${t("Live monitoring")}</span><span>${icon('leaf')}${t("Bounded resource use")}</span></div></div><small>${t("WireGuard Simple · Independent VPN management")}</small></aside><section class="auth-form-wrap"><div class="auth-language">${languageControl()}</div><form id="auth-form"><span class="auth-lock">${icon('lock')}</span><div class="eyebrow">${setup ? t("FIRST-TIME SETUP") : t("ADMINISTRATOR ACCESS")}</div><h2>${setup ? t("Set up your console.") : t("Welcome back.")}</h2><p>${setup ? t("Create the first administrator account with the server's private setup token.") : t("Sign in to manage your network.")}</p>${setup ? `<label>${t("Setup token")}<input name="token" type="password" autocomplete="off" required/><small>${t("In the setup-token file in the server data directory.")}</small></label>` : ''}<label>${t("Username")}<input name="username" autocomplete="username" maxlength="40" required/></label><label>${t("Password")}<input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="12"' : ''} maxlength="512" required/>${setup ? `<small>${t("Use at least 12 characters.")}</small>` : ''}</label>${!setup && session.mfa ? otpInput() : ''}<button type="submit" class="btn primary full">${setup ? t("Create administrator account") : t("Sign in")}${icon('arrow')}</button><div class="auth-security">${icon('shield')}${t("Access is restricted to your administrator account.")}</div></form></section></div>`;
   bindLanguageControl();
   document.querySelector<HTMLFormElement>('#auth-form')!.addEventListener('submit', event => { event.preventDefault(); const form = event.currentTarget as HTMLFormElement; void submitForm(form, async () => { const f = new FormData(form); await api(setup ? '/api/setup' : '/api/login', 'POST', Object.fromEntries(f)); await start(); }); });
 }
@@ -415,9 +459,449 @@ async function start(): Promise<void> {
   const requested = location.hash.slice(1); if (['overview', 'peers', 'activity', 'storage', 'settings'].includes(requested)) view = requested as View;
   await refresh(true); renderMain(); updateChrome(); clearInterval(poll); poll = setInterval(() => { void refresh(); }, 3000);
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && session?.authenticated) void refresh(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && modal.open && (qrBlob || modal.querySelector('#copy-metrics-token, #otp-secret'))) closeDialog(); if (!document.hidden && session?.authenticated) void refresh(); });
 document.addEventListener('keydown', event => { if (event.key === '/' && !modal.open && !(document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement)) { event.preventDefault(); if (view !== 'peers') navigate('peers'); document.querySelector<HTMLInputElement>('#peer-search')?.focus(); } });
 window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (session?.authenticated && ['overview', 'peers', 'activity', 'storage', 'settings'].includes(v) && v !== view) { view = v as View; renderMain(); updateChrome(); } });
+
+// Administrative tools share the same authenticated transport and modal lifecycle.
+function toolButton(id: string, label: string): string {
+  return '<button type="button" class="btn secondary" id="' + id + '">' + esc(label) + '</button>';
+}
+function clickTool(id: string, fn: () => void | Promise<void>): void {
+  document.getElementById(id)?.addEventListener(
+    'click',
+    () =>
+      void action(async () => {
+        await fn();
+      }),
+  );
+}
+function toolForm(
+  title: string,
+  content: string,
+  save: (data: FormData) => Promise<void>,
+  label = t('Save'),
+): void {
+  openDialog(
+    title,
+    '<form class="tool-form">' +
+      content +
+      '<button class="btn primary" type="submit">' +
+      label +
+      '</button></form>',
+  );
+  const form = modal.querySelector('form')!;
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    void submitForm(form, () => save(new FormData(form)));
+  };
+}
+function otpInput(): string {
+  return field(
+    t('Verification code'),
+    'code',
+    '',
+    '',
+    'autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" required',
+  );
+}
+function adminPassword(): string {
+  return state.mode === 'demo'
+    ? ''
+    : field(t('Current password'), 'password', '', '', 'type="password" autocomplete="current-password" required');
+}
+function bindTools(): void {
+  const tools = document.querySelector('.page-actions');
+  if (view === 'peers' && tools) {
+    tools.insertAdjacentHTML('afterbegin', toolButton('batch', t('Selected') + ' (' + selected.size + ')'));
+    clickTool('batch', batchDialog);
+    document.querySelector('#peer-table-wrap')!.addEventListener('change', (e) => {
+      const input = e.target as HTMLInputElement;
+      if (!input.matches('.pick')) return;
+      if (input.checked) selected.add(input.value);
+      else selected.delete(input.value);
+      document.querySelector('#batch')!.textContent = t('Selected') + ' (' + selected.size + ')';
+    });
+  }
+  if (view === 'overview' && tools) {
+    tools.insertAdjacentHTML('afterbegin', toolButton('checks', t('Diagnostics')));
+    clickTool('checks', healthDialog);
+  }
+  if (view !== 'settings') return;
+  document
+    .querySelector('.settings-primary')
+    ?.insertAdjacentHTML(
+      'afterbegin',
+      '<section class="panel tool-panel"><h2>' +
+        t('Security and maintenance') +
+        '</h2><div class="tool-row">' +
+        toolButton('sessions', t('Sessions') + ' · TOTP') +
+        toolButton('backup', t('Encrypted backup')) +
+        toolButton('restore', t('Restore VPN')) +
+        toolButton('checks', t('Diagnostics')) +
+        toolButton('updates', t('Check for updates')) +
+        '</div><label>' +
+        t('Theme') +
+        '<select id="theme"><option value="auto">' +
+        t('System') +
+        '</option><option value="light">' +
+        t('Light') +
+        '</option><option value="dark">' +
+        t('Dark') +
+        '</option></select></label></section>',
+    );
+  clickTool('sessions', securityDialog);
+  clickTool('backup', () => backupDialog(false));
+  clickTool('restore', () => backupDialog(true));
+  clickTool('checks', healthDialog);
+  clickTool('updates', async () => {
+    const u = await api<{ available: boolean; version: string }>('/api/updates');
+    openDialog(
+      t('Check for updates'),
+      '<p class="modal-subtitle">' +
+        esc(state.version) +
+        ' → ' +
+        esc(u.version) +
+        '</p>' +
+        (u.available
+          ? '<a class="btn primary" target="_blank" rel="noopener noreferrer" href="https://github.com/barkinarga/Wireguard-Simple/releases/latest">' +
+            t('New version') +
+            '</a>'
+          : t('Up to date')),
+    );
+  });
+  const theme = document.querySelector<HTMLSelectElement>('#theme')!;
+  theme.value = document.documentElement.dataset.theme || 'auto';
+  theme.onchange = () => {
+    applyTheme(theme.value);
+    try {
+      localStorage.setItem('wgs.theme', theme.value);
+    } catch {}
+  };
+}
+function applyTheme(theme: string): void {
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  root.classList.toggle(
+    'night',
+    theme === 'dark' || (theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches),
+  );
+}
+function healthDialog(): void {
+  const r = state.resources;
+  const checks = [...state.warnings.map(serverMessage)];
+  if (!state.interfaceUp) checks.push(t('Check WireGuard service'));
+  if (failures || Date.now() - Date.parse(state.updatedAt) > 90000) checks.push(t('Stale data'));
+  if (r.diskTotal && r.diskFree < 64 * 1024 * 1024) checks.push(t('Low disk space'));
+  if (state.peers.some((p) => p.enabled && !p.lastHandshake))
+    checks.push(t('Check endpoint, UDP port and device profile'));
+  const entries = [
+    ['WireGuard', state.server.interface + ' · ' + (state.interfaceUp ? t('Active') : t('Disabled'))],
+    [t('Last update'), new Date(state.updatedAt).toLocaleString(locale())],
+    ['CPU', r.hostCPU.toFixed(1) + '%'],
+    ['RAM', bytes(r.hostMemoryUsed) + ' / ' + bytes(r.hostMemoryTotal)],
+    [t('Free disk space'), bytes(r.diskFree)],
+    ['UDP', state.server.port],
+    [t('Clients'), state.peers.filter((p) => p.status === 'active').length + ' / ' + state.peers.length],
+  ];
+  openDialog(
+    t('Diagnostics'),
+    '<dl class="peer-details">' +
+      entries.map(([k, v]) => '<div><dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd></div>').join('') +
+      '</dl>' +
+      checks.map((c) => '<p class="modal-note">' + esc(c) + '</p>').join(''),
+  );
+}
+async function securityDialog(): Promise<void> {
+  const info = await api<{
+    mfa: boolean;
+    idle: number;
+    sessions: { current: boolean; device: string; last: string }[];
+  }>('/api/security');
+  const sessions = info.sessions
+    .map(
+      (x) =>
+        '<p class="session-item"><strong>' +
+        (x.current ? t('This device') : t('Other device')) +
+        ' · ' +
+        ago(x.last) +
+        '</strong><br>' +
+        esc(x.device) +
+        '</p>',
+    )
+    .join('');
+  openDialog(
+    t('Sessions'),
+    '<div class="tool-form">' +
+      sessions +
+      toolButton('revoke', t('Sign out other devices')) +
+      (state.mode === 'demo'
+        ? '<p>' + t('Live mode only') + '</p>'
+        : toolButton('idle', t('Idle timeout') + ' · ' + info.idle + ' min') +
+          toolButton('mfa', info.mfa ? t('Disable TOTP') : t('Enable TOTP'))) +
+      '</div>',
+  );
+  clickTool('revoke', async () => {
+    await api('/api/security', 'POST', { action: 'revoke' });
+    await securityDialog();
+  });
+  clickTool('idle', () =>
+    toolForm(
+      t('Idle timeout'),
+      field(t('Minutes (0 = off)'), 'idle', info.idle, '', 'type="number" min="0" max="720" required') +
+        adminPassword(),
+      async (data) => {
+        await api('/api/security', 'POST', {
+          action: 'idle',
+          password: data.get('password'),
+          idle: Number(data.get('idle')),
+        });
+        await securityDialog();
+      },
+    ),
+  );
+  clickTool('mfa', () =>
+    toolForm(
+      info.mfa ? t('Disable TOTP') : t('Enable TOTP'),
+      adminPassword() + (info.mfa ? otpInput() : ''),
+      async (data) => {
+        if (info.mfa) {
+          await api('/api/security', 'POST', { action: 'disable', ...Object.fromEntries(data) });
+          session.mfa = false;
+          await securityDialog();
+          return;
+        }
+        const result = await api<{ secret: string }>('/api/security', 'POST', {
+          action: 'begin',
+          password: data.get('password'),
+        });
+        if (document.hidden) return closeDialog();
+        toolForm(
+          t('Enable TOTP'),
+          '<p>' +
+            t('Enter this key in your authenticator') +
+            '</p><code id="otp-secret" class="public-key">' +
+            esc(result.secret) +
+            '</code>' +
+            otpInput() +
+            adminPassword(),
+          async (fields) => {
+            await api('/api/security', 'POST', { action: 'enable', ...Object.fromEntries(fields) });
+            session.mfa = true;
+            await securityDialog();
+          },
+        );
+        qrTimeout = setTimeout(closeDialog, 300000);
+      },
+    ),
+  );
+}
+function backupDialog(restore: boolean): void {
+  toolForm(
+    restore ? t('Restore VPN') : t('Encrypted backup'),
+    '<p>' +
+      t('VPN settings and client keys only') +
+      '</p>' +
+      adminPassword() +
+      field(
+        t('Backup passphrase'),
+        'passphrase',
+        '',
+        '',
+        'type="password" minlength="12" autocomplete="new-password" required',
+      ) +
+      (restore
+        ? '<input type="file" name="file" accept=".wgs" required>'
+        : field(t('Repeat passphrase'), 'repeat', '', '', 'type="password" autocomplete="new-password" required')),
+    async (data) => {
+      const body = { passphrase: data.get('passphrase'), password: data.get('password') || '' };
+      if (!restore) {
+        if (body.passphrase !== data.get('repeat')) throw new Error(t('Passphrases do not match'));
+        const result = await api<{ archive: string }>('/api/backup', 'POST', body);
+        download(new Blob([result.archive]), 'vpn-' + new Date().toISOString().slice(0, 10) + '.wgs');
+        closeDialog();
+        return;
+      }
+      const file = data.get('file') as File;
+      if (file.size > 23 * 1024 * 1024) throw new Error(t('Invalid file'));
+      const payload = { ...body, archive: await file.text() };
+      const report = await api<{ count: number }>('/api/restore', 'POST', payload);
+      confirmDialog(
+        t('Restore VPN'),
+        t('Replace current clients and keys?') + ' (' + report.count + ')',
+        t('Restore VPN'),
+        async () => {
+          await api('/api/restore', 'POST', { ...payload, confirm: true });
+          closeDialog();
+          await refresh(true);
+          toast(t('Restored'));
+        },
+      );
+    },
+    restore ? t('Review') : t('Encrypted backup'),
+  );
+}
+
+async function clientOp(operation: string, ids: string[], extra: Record<string, unknown> = {}): Promise<void> {
+  await api('/api/clients', 'POST', { action: operation, ids, ...extra });
+  selected.clear();
+  closeDialog();
+  await refresh(true);
+  if (operation === 'rotate') detailDialog(ids[0]);
+  else toast(t('Saved'));
+}
+function batchDialog(): void {
+  const peers = state.peers.filter((p) => selected.has(p.id));
+  if (!peers.length) {
+    toast(t('Select clients first'));
+    return;
+  }
+  const names = peers.map((p) => esc(p.name)).join(', ');
+  const ids = peers.map((p) => p.id);
+  openDialog(
+    t('Selected') + ' (' + ids.length + ')',
+    '<div class="tool-form"><p>' +
+      names +
+      '</p>' +
+      toolButton('pause', t('Pause access')) +
+      toolButton('resume', t('Enable access')) +
+      toolButton('delete', t('Delete client')) +
+      toolButton('clear-picks', t('Clear selection')) +
+      '</div>',
+  );
+  clickTool('clear-picks', () => {
+    selected.clear();
+    closeDialog();
+    renderMain();
+  });
+  for (const op of ['pause', 'resume', 'delete'])
+    clickTool(op, () => {
+      const label = document.getElementById(op)!.textContent!;
+      confirmDialog(label, names, label, () => clientOp(op, ids));
+    });
+}
+function bindPeerTools(p: Peer): void {
+  const use = p.usage;
+  const totals =
+    state.settings.historyEnabled || p.quota
+      ? '<p class="traffic-totals">' +
+        t('Today') +
+        ' ' +
+        bytes(use.daily) +
+        ' · ' +
+        t('Week') +
+        ' ' +
+        bytes(use.weekly) +
+        ' · ' +
+        t('Month') +
+        ' ' +
+        bytes(use.monthly) +
+        (p.quota ? ' / ' + bytes(p.quota) : '') +
+        ' (UTC)</p>'
+      : '';
+  modal
+    .querySelector('.detail-status')!
+    .insertAdjacentHTML(
+      'afterend',
+      totals +
+        (p.quotaPaused ? '<p>' + t('Monthly quota reached') + '</p>' : '') +
+        '<div class="tool-row">' +
+        toolButton('edit-peer', t('Edit client')) +
+        toolButton('rotate', t('Rotate keys')) +
+        '</div>',
+    );
+  clickTool('rotate', () =>
+    confirmDialog(
+      t('Rotate keys'),
+      t('The old configuration will stop working immediately.'),
+      t('Rotate keys'),
+      () => clientOp('rotate', [p.id]),
+    ),
+  );
+  clickTool('edit-peer', () => {
+    const expiry = p.expiresAt ? new Date(p.expiresAt) : null;
+    const value = expiry
+      ? new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
+      : '';
+    const o = p.options || {};
+    toolForm(
+      t('Edit client'),
+      field(t('Name'), 'name', p.name, '', 'required maxlength="64"') +
+        field(t('Group'), 'group', p.group, '', 'maxlength="64"') +
+        field(
+          t('Access expiry'),
+          'expiry',
+          value,
+          t('Clear for unlimited access. Resume paused clients separately.'),
+          'type="datetime-local" step="1"',
+        ) +
+        field(
+          t('Monthly quota (GB, 0 = off)'),
+          'quota',
+          p.quota / 1024 ** 3,
+          '',
+          'type="number" step="any" min="0" max="1048576" required',
+        ) +
+        (p.hasConfig
+          ? '<details><summary>' +
+            t('Connection settings') +
+            '</summary>' +
+            field('Endpoint', 'endpoint', o.endpoint || '') +
+            field('UDP', 'port', o.port ?? '', '', 'type="number" min="1" max="65535"') +
+            field('AllowedIPs', 'allowedIPs', o.allowedIPs || '') +
+            field('DNS', 'dns', o.dns ?? '') +
+            field('MTU', 'mtu', o.mtu ?? '', '', 'type="number" min="1280" max="1500"') +
+            field(
+              'Keepalive',
+              'persistentKeepalive',
+              o.persistentKeepalive ?? '',
+              '',
+              'type="number" min="0" max="65535"',
+            ) +
+            '</details>'
+          : ''),
+      async (data) => {
+        const options: Record<string, unknown> = { ...o };
+        if (p.hasConfig)
+          for (const key of ['endpoint', 'port', 'allowedIPs', 'dns', 'mtu', 'persistentKeepalive']) {
+            const raw = String(data.get(key)).trim();
+            if (!raw && !(key === 'dns' && o.dns === '')) delete options[key];
+            else options[key] = ['port', 'mtu', 'persistentKeepalive'].includes(key) ? Number(raw) : raw;
+          }
+        await clientOp('edit', [p.id], {
+          name: data.get('name'),
+          group: data.get('group'),
+          quota: Math.round(Number(data.get('quota')) * 1024 ** 3),
+          expiresAt: data.get('expiry') ? new Date(String(data.get('expiry'))).toISOString() : null,
+          options: p.hasConfig ? options : null,
+        });
+      },
+    );
+  });
+}
+let lastInteraction = 0;
+for (const type of ['pointerdown', 'keydown', 'wheel'])
+  document.addEventListener(
+    type,
+    (event) => {
+      if (!event.isTrusted || !session?.authenticated || Date.now() - lastInteraction < 15000) return;
+      lastInteraction = Date.now();
+      void api('/api/security', 'POST', { action: 'touch' }).catch(() => {});
+    },
+    { passive: true },
+  );
+window.addEventListener('pagehide', () => {
+  if (modal.open) closeDialog();
+});
+try {
+  applyTheme(localStorage.getItem('wgs.theme') || 'auto');
+} catch {
+  applyTheme('auto');
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  if (document.documentElement.dataset.theme === 'auto') applyTheme('auto');
+});
+
 initLanguage();
 const loading = document.querySelector('.boot p'); if (loading) loading.textContent = t('Loading network console…');
 void start().catch(error => { app.innerHTML = `<div class="boot"><span class="boot-mark">W</span><h2>${t("Cannot connect to the console")}</h2><p>${esc(error.message)}</p><button class="btn secondary" id="retry">${t("Retry")}</button></div>`; document.querySelector('#retry')!.addEventListener('click', () => location.reload()); });

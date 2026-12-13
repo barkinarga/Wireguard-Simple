@@ -18,6 +18,8 @@ WGS_DEPS=1
 WGS_CHECK=0
 WGS_TEMP=
 WGS_ROLLBACK=0
+WGS_DB_READY=0
+WGS_PANEL_LISTEN=0.0.0.0:8787
 WGS_WAS_ACTIVE=0
 WGS_WAS_ENABLED=0
 WGS_UNIT_EXISTED=0
@@ -53,6 +55,7 @@ Usage:
 
 Options:
   --binary FILE        Local Linux application to install
+  --local-panel        Bind a new panel to loopback only (SSH tunnel)
   --interface NAME     WireGuard interface for a fresh install (default: wg0)
   --no-start           Install files without starting/enabling the service
   --no-network         Leave VPN routing/firewall setup to the administrator
@@ -74,6 +77,7 @@ wgs_arguments() {
     case $1 in
       --binary) [[ $# -ge 2 && -z $WGS_BINARY ]] || { wgs_fail '--binary requires exactly one file'; return 1; }; WGS_BINARY=$2; shift 2 ;;
       --interface) [[ $# -ge 2 ]] || { wgs_fail '--interface requires a name'; return 1; }; WGS_INTERFACE=$2; shift 2 ;;
+      --local-panel) WGS_PANEL_LISTEN=127.0.0.1:8787; shift ;;
       --no-network) WGS_NETWORK=off; shift ;;
       --configure-network) WGS_NETWORK=on; shift ;;
       --no-start) WGS_START=0; shift ;;
@@ -136,7 +140,7 @@ $(if ((WGS_NETWORK_NEW)); then printf 'Requires=wgsimple-network.service\nAfter=
 Type=simple
 User=root
 UMask=0077
-ExecStart=$WGS_BIN_DIR/wgsimple --mode live --listen 0.0.0.0:8787 --data-dir $WGS_STATE_DIR --interface $WGS_INTERFACE
+ExecStart=$WGS_BIN_DIR/wgsimple --mode live --listen $WGS_PANEL_LISTEN --data-dir $WGS_STATE_DIR --interface $WGS_INTERFACE
 Restart=on-failure
 RestartSec=5
 WorkingDirectory=$WGS_STATE_DIR
@@ -198,12 +202,14 @@ wgs_configure_firewall() {
   fi
 }
 wgs_ready() {
-  local attempt
+  local attempt command_line port=8787
+  command_line=$(systemctl show --property=ExecStart --value wgsimple.service 2>/dev/null) || command_line=
+  if [[ $command_line =~ --listen[=[:space:]]+[^[:space:]\;]*:([0-9]{1,5})([[:space:]\;]|$) ]]; then port=${BASH_REMATCH[1]}; fi
   for attempt in {1..20}; do
     if systemctl is-active --quiet wgsimple.service; then
       # Only a loopback health probe skips verification, never a download/login.
-      if curl --noproxy '*' --insecure --fail --silent --max-time 2 https://127.0.0.1:8787/healthz >/dev/null 2>&1 || \
-         curl --noproxy '*' --fail --silent --max-time 2 http://127.0.0.1:8787/healthz >/dev/null 2>&1; then return 0; fi
+      if curl --noproxy '*' --insecure --fail --silent --max-time 2 https://127.0.0.1:$port/healthz >/dev/null 2>&1 || \
+         curl --noproxy '*' --fail --silent --max-time 2 http://127.0.0.1:$port/healthz >/dev/null 2>&1; then return 0; fi
     fi
     sleep 1
   done
@@ -229,12 +235,23 @@ wgs_rollback() {
   fi
   if ((WGS_BINARY_EXISTED)); then wgs_replace_binary "$WGS_TEMP/previous-binary" || failed=1; else rm -f -- "$WGS_BIN_DIR/wgsimple" || failed=1; fi
   if ((WGS_UNIT_EXISTED)); then cp -p -- "$WGS_TEMP/previous-unit" "$WGS_UNIT_DIR/wgsimple.service" || failed=1; else systemctl disable wgsimple.service >/dev/null 2>&1 || true; rm -f -- "$WGS_UNIT_DIR/wgsimple.service" || failed=1; fi
-  if [[ -f $WGS_TEMP/previous-control.db ]]; then
-    rm -f -- "$WGS_STATE_DIR/control.db-journal" "$WGS_STATE_DIR/control.db-wal" "$WGS_STATE_DIR/control.db-shm" || return 1
-    local suffix
+  if ((WGS_DB_READY)) && [[ -f $WGS_TEMP/previous-control.db ]]; then
+    local suffix staged
+    staged=$(mktemp -d "$WGS_STATE_DIR/.restore.XXXXXX") || return 1
+    # Stage every part on the same filesystem before touching any live file.
     for suffix in '' -journal -wal -shm; do
-      if [[ -f $WGS_TEMP/previous-control.db$suffix ]]; then install -m 0600 "$WGS_TEMP/previous-control.db$suffix" "$WGS_STATE_DIR/control.db$suffix" || failed=1; fi
+      if [[ -f $WGS_TEMP/previous-control.db$suffix ]]; then
+        install -m 0600 "$WGS_TEMP/previous-control.db$suffix" "$staged/control.db$suffix" || return 1
+      fi
     done
+    for suffix in '' -journal -wal -shm; do
+      if [[ -f $staged/control.db$suffix ]]; then
+        mv -f -- "$staged/control.db$suffix" "$WGS_STATE_DIR/control.db$suffix" || return 1
+      else
+        rm -f -- "$WGS_STATE_DIR/control.db$suffix" || return 1
+      fi
+    done
+    rmdir -- "$staged" || return 1
   fi
   if ((WGS_NETWORK_NEW)); then
     systemctl stop wgsimple-network.service >/dev/null 2>&1 || true
@@ -276,8 +293,15 @@ wgs_install() {
   if ((WGS_WAS_ACTIVE)); then systemctl stop wgsimple.service; fi
   local suffix
   for suffix in '' -journal -wal -shm; do
-    if [[ -f $WGS_STATE_DIR/control.db$suffix ]]; then cp -p -- "$WGS_STATE_DIR/control.db$suffix" "$WGS_TEMP/previous-control.db$suffix"; fi
+    if [[ -f $WGS_STATE_DIR/control.db$suffix ]]; then
+      local source="$WGS_STATE_DIR/control.db$suffix" backup="$WGS_TEMP/previous-control.db$suffix" original copied
+      cp -p -- "$source" "$backup" || return 1
+      original=$(sha256sum < "$source") || return 1
+      copied=$(sha256sum < "$backup") || return 1
+      [[ $copied == "$original" ]] || { wgs_fail 'Database backup verification failed'; return 1; }
+    fi
   done
+  WGS_DB_READY=1
   install -d -m 0755 "$WGS_BIN_DIR" "$WGS_UNIT_DIR"
   install -d -m 0700 "$WGS_STATE_DIR" "$WGS_CONFIG_DIR"
   wgs_replace_binary "$WGS_BINARY"
@@ -318,7 +342,11 @@ wgs_install() {
   wgs_message '      Verify the certificate fingerprint over SSH before accepting.'
   wgs_heading 33 'Firewall:'
   if [[ -n $WGS_FIREWALL_STATUS ]]; then wgs_message "  $WGS_FIREWALL_STATUS"; fi
-  wgs_message '  Allow TCP 8787 in your server/provider firewall for panel access.'
+  if [[ $WGS_PANEL_LISTEN == 127.0.0.1:* && $WGS_UNIT_EXISTED == 0 ]]; then
+    wgs_message '  Use an SSH tunnel to access the local panel.'
+  else
+    wgs_message '  Check the panel TCP port in your provider firewall.'
+  fi
   wgs_message '  Allow your WireGuard UDP port in the provider firewall (default: 51820).'
   wgs_message ''
 }

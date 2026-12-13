@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // PanelAccess controls HTTP admission, independently of VPN client access.
@@ -103,7 +104,9 @@ func writePanelAccess(dir string, p PanelAccess) error {
 
 type panelPolicy struct {
 	sync.RWMutex
-	config PanelAccess
+	config     PanelAccess
+	fallback   *PanelAccess
+	generation uint64
 }
 
 func (s *HTTPServer) panelAllowed(r *http.Request) bool {
@@ -134,10 +137,36 @@ func (s *HTTPServer) updatePanelAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	s.access.Lock()
 	defer s.access.Unlock()
+	s.access.generation++
+	gen := s.access.generation
+	if s.mode != "demo" && !p.allows(r.RemoteAddr) {
+		// Never persist a policy which excludes the caller. A second allowed session can commit it.
+		if s.access.fallback == nil {
+			previous := s.access.config
+			s.access.fallback = &previous
+		}
+		s.access.config = p
+		time.AfterFunc(time.Minute, func() {
+			s.access.Lock()
+			defer s.access.Unlock()
+			if gen == s.access.generation && s.access.fallback != nil {
+				s.access.config = *s.access.fallback
+				s.access.fallback = nil
+			}
+		})
+		jsonResponse(w, 200, map[string]any{"temporary": true})
+		return
+	}
 	if err := writePanelAccess(s.store.dir, p); err != nil {
+		if s.access.fallback != nil {
+			s.access.config = *s.access.fallback
+			s.access.fallback = nil
+		}
 		apiError(w, 500, "Could not save panel access")
 		return
 	}
 	s.access.config = p
+	s.access.fallback = nil
+	s.service.Event("warning", "auth.access", "Panel access policy changed")
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }

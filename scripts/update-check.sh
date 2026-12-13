@@ -66,6 +66,11 @@ wgs_check_release() {
   if ! printf '%s  %s\n' "$checksum" "$work/latest.run" | sha256sum --check --status -; then
     printf '%s\n' 'Release checksum verification failed; nothing installed.' >&2; return 1
   fi
+  if ! gh attestation verify "$work/latest.run" --repo barkinarga/Wireguard-Simple \
+      --signer-workflow barkinarga/Wireguard-Simple/.github/workflows/build-release.yml --source-ref refs/heads/readme; then
+    printf '%s\n' 'Signature verification failed. Use an authenticated GitHub CLI to verify the installer before running it.' >&2
+    return 1
+  fi
   # The child uses its verified payload directly; no recursive update checks.
   bash "$work/latest.run" --no-update-check "$@" || { result=$?; return "$result"; }
   return 11

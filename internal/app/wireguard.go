@@ -126,7 +126,18 @@ func parseDump(raw string) ([]RuntimePeer, error) {
 		if ep == "(none)" {
 			ep = ""
 		}
-		out = append(out, RuntimePeer{PublicKey: p[0], Endpoint: ep, Handshake: t, Rx: rx, Tx: tx})
+		keepalive := 0
+		if p[7] != "off" {
+			keepalive, e = strconv.Atoi(p[7])
+			if e != nil || keepalive < 0 || keepalive > 65535 {
+				return nil, errors.New("Invalid keepalive")
+			}
+		}
+		psk := p[1]
+		if psk == "(none)" {
+			psk = ""
+		}
+		out = append(out, RuntimePeer{PresharedKey: psk, PublicKey: p[0], Address: p[3], Keepalive: keepalive, Endpoint: ep, Handshake: t, Rx: rx, Tx: tx})
 	}
 	return out, scanner.Err()
 }
@@ -142,6 +153,9 @@ func serverConfig(s Server, peers []Peer, quick bool) string {
 			continue
 		}
 		fmt.Fprintf(&b, "\n[Peer]\nPublicKey = %s\nAllowedIPs = %s\n", p.PublicKey, p.Address)
+		if p.Keepalive > 0 {
+			fmt.Fprintf(&b, "PersistentKeepalive = %d\n", p.Keepalive)
+		}
 		if p.PresharedKey != "" {
 			fmt.Fprintf(&b, "PresharedKey = %s\n", p.PresharedKey)
 		}
@@ -208,7 +222,11 @@ func (l *LiveEngine) Apply(ctx context.Context, s Server, peers []Peer) error {
 		}
 	}
 	peers = unexpiredPeers(peers, time.Now())
-	if err := atomicFile(path, []byte(serverConfig(s, peers, true)), 0600); err != nil {
+	nextConfig := serverConfig(s, peers, true)
+	if len(nextConfig) > 256*1024 {
+		return errors.New("File must be at most 256 KB")
+	}
+	if err := atomicFile(path, []byte(nextConfig), 0600); err != nil {
 		return errors.New("Could not save WireGuard configuration")
 	}
 	var err error
@@ -304,12 +322,12 @@ func parseImport(raw, iface string) (Server, []Peer, error) {
 	if len(raw) > 256*1024 {
 		return Server{}, nil, errors.New("File must be at most 256 KB")
 	}
-	s := DefaultServer(iface)
-	s.Endpoint = ""
-	s.PrivateKey = ""
-	s.PublicKey = ""
+	// A configuration file without DNS should inherit saved preferences, not
+	// the host resolver. Parsing must never depend on external commands.
+	s := Server{Interface: iface, Name: "Main server", Port: 51820, MTU: 1420, Address: "10.64.0.1/24", AllowedIPs: "0.0.0.0/0"}
 	peers := []Peer{}
 	section := ""
+	seenPeer := map[string]bool{}
 	seenInterface := false
 	seen := map[string]bool{}
 	var peer *Peer
@@ -329,6 +347,10 @@ func parseImport(raw, iface string) (Server, []Peer, error) {
 			continue
 		}
 		if line == "[Peer]" {
+			if !seenInterface {
+				return s, nil, errors.New("The [Interface] section must come first")
+			}
+			clear(seenPeer)
 			if len(peers) >= 1024 {
 				return s, nil, errors.New("Client limit is 1024")
 			}
@@ -371,6 +393,10 @@ func parseImport(raw, iface string) (Server, []Peer, error) {
 			}
 		}
 		if section == "peer" && peer != nil {
+			if seenPeer[k] {
+				return s, nil, errors.New("Duplicate client field")
+			}
+			seenPeer[k] = true
 			switch k {
 			case "PublicKey":
 				peer.PublicKey = v
@@ -379,8 +405,10 @@ func parseImport(raw, iface string) (Server, []Peer, error) {
 			case "AllowedIPs":
 				peer.Address = v
 			case "PersistentKeepalive":
-				if v != "0" && v != "25" {
-					return s, nil, errors.New("Custom keepalive is not supported by this import version")
+				n, e := strconv.Atoi(v)
+				peer.Keepalive = n
+				if e != nil || n < 0 || n > 65535 {
+					return s, nil, errors.New("Invalid keepalive")
 				}
 			default:
 				return s, nil, errors.New("Unsupported client field: " + k)

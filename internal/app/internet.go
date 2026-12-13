@@ -80,25 +80,57 @@ func PrepareInternet(ctx context.Context, store *Store, configDir string) (resul
 	activePeers := unexpiredPeers(peers, now)
 	// A stopped configuration may be restored only when it matches our database.
 	path := filepath.Join(configDir, s.Interface+".conf")
-	if st, e := os.Lstat(path); e == nil {
-		if !st.Mode().IsRegular() {
-			return errors.New("WireGuard configuration must be a regular file")
+	// Record only resources created by this attempt. Do not destroy pre-existing devices.
+	if st, e := os.Lstat(path); e == nil && !st.Mode().IsRegular() {
+		return errors.New("WireGuard configuration must be a regular file")
+	}
+	prior, readConfigErr := os.ReadFile(path)
+	if readConfigErr != nil && !os.IsNotExist(readConfigErr) {
+		return readConfigErr
+	}
+	_, linkErr := os.Stat(filepath.Join("/sys/class/net", s.Interface))
+	if linkErr != nil && !os.IsNotExist(linkErr) {
+		return linkErr
+	}
+	created := false
+	defer func() {
+		if result == nil || !created {
+			return
 		}
-		if _, e = command(ctx, "wg", []string{"show", s.Interface, "public-key"}, ""); e != nil {
-			b, e := os.ReadFile(path)
-			if e != nil {
-				return e
+		cleanup := context.WithoutCancel(ctx)
+		key, e := command(cleanup, "wg", []string{"show", s.Interface, "public-key"}, "")
+		if e != nil || strings.TrimSpace(string(key)) != s.PublicKey {
+			result = errors.Join(result, errors.New("Could not verify new interface for cleanup"))
+			return
+		}
+		_, e = command(cleanup, "ip", []string{"link", "delete", "dev", s.Interface}, "")
+		result = errors.Join(result, e)
+		current, e := os.ReadFile(path)
+		if e == nil && string(current) == serverConfig(s, activePeers, true) {
+			if readConfigErr == nil {
+				e = atomicFile(path, prior, 0600)
+			} else {
+				e = os.Remove(path)
 			}
-			if !matchesStoppedConfig(string(b), s, peers, now) {
+			result = errors.Join(result, e)
+		}
+	}()
+	if readConfigErr == nil {
+		if _, e := command(ctx, "wg", []string{"show", s.Interface, "public-key"}, ""); e != nil {
+			if !matchesStoppedConfig(string(prior), s, peers, now) {
 				return errors.New("Stopped WireGuard configuration differs from saved settings; import/reconcile it before automatic startup")
 			}
 			if e = startManagedInterface(ctx, s, activePeers, command); e != nil {
 				return e
 			}
+			created = true
 		}
 	}
 	if err = engine.Apply(ctx, s, activePeers); err != nil {
 		return err
+	}
+	if linkErr != nil {
+		created = true
 	}
 	oldForward, err := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
 	if err != nil {
@@ -115,28 +147,26 @@ func PrepareInternet(ctx context.Context, store *Store, configDir string) (resul
 	if readErr == nil && !strings.HasPrefix(string(oldFile), "# WireGuard Simple managed") {
 		return errors.New("Existing forwarding file is not owned by WireGuard Simple")
 	}
-	rollback := func() {
-		_, _ = command(context.WithoutCancel(ctx), "sysctl", []string{"-w", "net.ipv4.ip_forward=" + strings.TrimSpace(string(oldForward))}, "")
+	rollback := func() error {
+		_, restoreErr := command(context.WithoutCancel(ctx), "sysctl", []string{"-w", "net.ipv4.ip_forward=" + strings.TrimSpace(string(oldForward))}, "")
 		if readErr == nil {
-			_ = atomicFile(sysPath, oldFile, 0600)
+			restoreErr = errors.Join(restoreErr, atomicFile(sysPath, oldFile, 0600))
 		} else {
-			_ = os.Remove(sysPath)
+			restoreErr = errors.Join(restoreErr, os.Remove(sysPath))
 		}
+		return restoreErr
 	}
 	if err = atomicFile(sysPath, []byte("# WireGuard Simple managed IPv4 internet forwarding\nnet.ipv4.ip_forward = 1\n"), 0600); err != nil {
 		return err
 	}
 	if _, err = command(ctx, "sysctl", []string{"-w", "net.ipv4.ip_forward=1"}, ""); err != nil {
-		rollback()
-		return err
+		return errors.Join(err, rollback())
 	}
 	if err = f.configure(ctx, s, uplink, 0, true); err != nil {
-		rollback()
-		return err
+		return errors.Join(err, rollback())
 	}
 	if _, err = command(ctx, "nft", []string{"--file", "-"}, plan); err != nil {
-		rollback()
-		return errors.New("NAT update failed; previous firewall transaction and forwarding setting preserved")
+		return errors.Join(errors.New("NAT update failed"), rollback())
 	}
 	// nft applies the entire replacement atomically; failure preserves it.
 	return nil

@@ -23,17 +23,24 @@ import (
 )
 
 type HTTPServer struct {
-	service                  *Service
-	store                    *Store
-	auth                     *Auth
-	mode, setupToken, origin string
-	files                    fs.FS
-	access                   panelPolicy
-	trustedProxy             netip.Addr
+	pendingSecret, pendingSession string
+	pendingUntil                  time.Time
+	service                       *Service
+	store                         *Store
+	auth                          *Auth
+	mode, setupToken, origin      string
+	files                         fs.FS
+	access                        panelPolicy
+	trustedProxy                  netip.Addr
 }
 
 func NewHTTP(service *Service, files fs.FS, origin string, secure bool, trustedProxy netip.Addr) (*HTTPServer, error) {
 	s := &HTTPServer{service: service, store: service.store, auth: NewAuth(secure), mode: service.mode, origin: origin, files: files, trustedProxy: trustedProxy.Unmap()}
+	security, err := s.store.policy()
+	if err != nil {
+		return nil, err
+	}
+	s.auth.idle = time.Duration(security.Idle) * time.Minute
 	policy, err := readPanelAccess(s.store.dir)
 	if err != nil {
 		return nil, err
@@ -69,7 +76,11 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 		apiError(w, 415, "JSON content type required")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 384*1024)
+	limit := int64(384 * 1024)
+	if r.URL.Path == "/api/restore" {
+		limit = 24 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
@@ -85,10 +96,16 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 func (s *HTTPServer) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/session", s.session)
+	mux.HandleFunc("GET /api/security", s.authorized(s.sessions))
+	mux.HandleFunc("POST /api/security", s.authorized(s.sessions))
+	mux.HandleFunc("GET /api/updates", s.authorized(s.updates))
+	mux.HandleFunc("POST /api/backup", s.authorized(s.backup))
+	mux.HandleFunc("POST /api/restore", s.authorized(s.backup))
 	mux.HandleFunc("POST /api/setup", s.setup)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.authorized(s.logout))
 	mux.HandleFunc("GET /api/snapshot", s.authorized(s.snapshot))
+	mux.HandleFunc("POST /api/clients", s.authorized(s.clients))
 	mux.HandleFunc("POST /api/peers", s.authorized(s.createPeer))
 	mux.HandleFunc("GET /api/network-defaults", s.authorized(s.networkDefaults))
 	mux.HandleFunc("PATCH /api/peers/{id}", s.authorized(s.changePeer))
@@ -105,7 +122,16 @@ func (s *HTTPServer) Handler() http.Handler {
 	mux.HandleFunc("POST /api/password", s.authorized(s.password))
 	mux.HandleFunc("POST /api/metrics-token", s.authorized(s.metricsToken))
 	mux.HandleFunc("GET /metrics", s.metrics)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { jsonResponse(w, 200, map[string]string{"status": "ok"}) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		s.service.mu.RLock()
+		at := s.service.snapshot.UpdatedAt
+		s.service.mu.RUnlock()
+		if time.Since(at) > 90*time.Second {
+			jsonResponse(w, 503, map[string]string{"status": "stale"})
+			return
+		}
+		jsonResponse(w, 200, map[string]string{"status": "ok"})
+	})
 	static := http.FileServerFS(s.files)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" && r.URL.Path != "/app.js" && r.URL.Path != "/style.css" && r.URL.Path != "/design-v2.css" && r.URL.Path != "/favicon.svg" {
@@ -169,7 +195,8 @@ func (s *HTTPServer) session(w http.ResponseWriter, r *http.Request) {
 		user = s.auth.create(w, "Demo administrator")
 		ok = true
 	}
-	jsonResponse(w, 200, map[string]any{"authenticated": ok, "setupRequired": s.mode != "demo" && !s.store.HasAdmin(), "mode": s.mode, "user": user.User, "csrf": user.CSRF})
+	p, _ := s.store.policy()
+	jsonResponse(w, 200, map[string]any{"mfa": p.Secret != "", "authenticated": ok, "setupRequired": s.mode != "demo" && !s.store.HasAdmin(), "mode": s.mode, "user": user.User, "csrf": user.CSRF})
 }
 func (s *HTTPServer) setup(w http.ResponseWriter, r *http.Request) {
 	if s.mode == "demo" || s.store.HasAdmin() {
@@ -213,7 +240,7 @@ func (s *HTTPServer) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = os.Remove(filepath.Join(s.store.dir, "setup-token"))
-	user := s.auth.create(w, input.Username)
+	user := s.auth.create(w, input.Username, r.UserAgent())
 	s.service.Event("info", "auth.setup", "Administrator account created")
 	jsonResponse(w, 201, map[string]string{"csrf": user.CSRF})
 }
@@ -223,6 +250,7 @@ func (s *HTTPServer) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
+		Code     string `json:"code"`
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
@@ -237,13 +265,13 @@ func (s *HTTPServer) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, hash, err := s.store.Admin()
-	if err != nil || !verifyPassword(hash, input.Password) || subtle.ConstantTimeCompare([]byte(name), []byte(input.Username)) != 1 {
+	if err != nil || !verifyPassword(hash, input.Password) || subtle.ConstantTimeCompare([]byte(name), []byte(input.Username)) != 1 || !s.loginCode(input.Code) {
 		s.service.Event("warning", "auth.failure", "Failed panel login attempt")
 		apiError(w, 401, "Incorrect username or password")
 		return
 	}
 	s.auth.logout(w, r)
-	user := s.auth.create(w, name)
+	user := s.auth.create(w, name, r.UserAgent())
 	s.service.Event("info", "auth.login", "Administrator signed in")
 	jsonResponse(w, 200, map[string]string{"csrf": user.CSRF})
 }
@@ -386,8 +414,14 @@ func (s *HTTPServer) importConfig(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &v) {
 		return
 	}
-	if err := s.service.Import(r.Context(), v.Config); err != nil {
+	preview := r.URL.Query().Get("preview") == "1"
+	report, err := s.service.importPlan(r.Context(), v.Config, preview)
+	if err != nil {
 		apiError(w, 400, err.Error())
+		return
+	}
+	if preview {
+		jsonResponse(w, 200, report)
 		return
 	}
 	s.service.Event("warning", "server.import", "WireGuard configuration imported")
@@ -404,9 +438,11 @@ func (s *HTTPServer) updateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.service.changeMu.Lock()
-	err := s.store.ReconfigureTelemetry(cfg)
+	err := s.store.SaveSettings(cfg)
 	if err == nil {
-		err = s.store.SaveSettings(cfg)
+		if cleanupErr := s.store.ReconfigureTelemetry(cfg); cleanupErr != nil {
+			s.service.setHistoryError("Settings saved, history cleanup pending")
+		}
 	}
 	s.service.changeMu.Unlock()
 	if err != nil {
@@ -420,6 +456,25 @@ func (s *HTTPServer) updateSettings(w http.ResponseWriter, r *http.Request) {
 func (s *HTTPServer) clearHistory(w http.ResponseWriter, r *http.Request) {
 	s.service.changeMu.Lock()
 	err := s.store.ClearTelemetry()
+	if err == nil {
+		var peers []Peer
+		var server Server
+		server, err = s.store.Server()
+		if err == nil {
+			peers, err = s.store.Peers()
+		}
+		if err == nil {
+			for i := range peers {
+				if peers[i].Quota == 0 {
+					peers[i].Usage = Usage{}
+				} else {
+					peers[i].Usage.Daily = 0
+					peers[i].Usage.Weekly = 0
+				}
+			}
+			err = s.store.SaveControl(server, peers)
+		}
+	}
 	s.service.changeMu.Unlock()
 	if err != nil {
 		apiError(w, 500, "Could not clear history")
@@ -489,7 +544,7 @@ func (s *HTTPServer) password(w http.ResponseWriter, r *http.Request) {
 	s.auth.sessions = map[[32]byte]session{}
 	s.auth.mu.Unlock()
 	s.auth.logout(w, r)
-	s.service.Event("info", "auth.password", "Password changed; all sessions signed out")
+	s.service.Event("warning", "auth.password", "Password changed; all sessions signed out")
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 func (s *HTTPServer) metrics(w http.ResponseWriter, r *http.Request) {
