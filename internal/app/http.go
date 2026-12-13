@@ -544,7 +544,7 @@ func (s *HTTPServer) password(w http.ResponseWriter, r *http.Request) {
 	s.auth.sessions = map[[32]byte]session{}
 	s.auth.mu.Unlock()
 	s.auth.logout(w, r)
-	s.service.Event("info", "auth.password", "Password changed; all sessions signed out")
+	s.service.Event("warning", "auth.password", "Password changed; all sessions signed out")
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 func (s *HTTPServer) metrics(w http.ResponseWriter, r *http.Request) {

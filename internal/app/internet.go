@@ -115,16 +115,9 @@ func PrepareInternet(ctx context.Context, store *Store, configDir string) (resul
 			result = errors.Join(result, e)
 		}
 	}()
-	if st, e := os.Lstat(path); e == nil {
-		if !st.Mode().IsRegular() {
-			return errors.New("WireGuard configuration must be a regular file")
-		}
-		if _, e = command(ctx, "wg", []string{"show", s.Interface, "public-key"}, ""); e != nil {
-			b, e := os.ReadFile(path)
-			if e != nil {
-				return e
-			}
-			if !matchesStoppedConfig(string(b), s, peers, now) {
+	if readConfigErr == nil {
+		if _, e := command(ctx, "wg", []string{"show", s.Interface, "public-key"}, ""); e != nil {
+			if !matchesStoppedConfig(string(prior), s, peers, now) {
 				return errors.New("Stopped WireGuard configuration differs from saved settings; import/reconcile it before automatic startup")
 			}
 			if e = startManagedInterface(ctx, s, activePeers, command); e != nil {

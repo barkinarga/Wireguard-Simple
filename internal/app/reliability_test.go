@@ -35,6 +35,7 @@ func TestImportPreviewAndReconcile(t *testing.T) {
 	p[0].ExpiresAt = &until
 	p[0].Keepalive = 25
 	p[0].Group = "Family"
+	s.DNS = "192.0.2.1"
 	if e := st.SaveControl(s, p); e != nil {
 		t.Fatal(e)
 	}
@@ -57,6 +58,10 @@ func TestImportPreviewAndReconcile(t *testing.T) {
 	}
 	if e = svc.Import(ctx, raw); e != nil {
 		t.Fatal(e)
+	}
+	saved, e := st.Server()
+	if e != nil || saved.DNS != s.DNS {
+		t.Fatal("import replaced saved DNS")
 	}
 	after, _ := st.Peers()
 	if len(after) != 6 || after[0].PrivateKey != p[0].PrivateKey || after[0].Keepalive != 25 || after[0].Group != "Family" || !after[0].ExpiresAt.Equal(until) || after[5].Enabled || m.applies != 0 {
@@ -262,5 +267,88 @@ func TestArchiveIntegrityAndFreshMigration(t *testing.T) {
 	}
 	if fresh.RestoreFresh(raw, pass, "wg0") == nil {
 		t.Fatal("overwritten")
+	}
+}
+
+func TestAccessGuardAndAuthenticatedRestore(t *testing.T) {
+	st, svc, s := fixture(t, "live")
+	h := s.Handler()
+	pass := "example-only-passphrase"
+	hash, _ := hashPassword(pass)
+	if err := st.CreateAdmin("owner", hash); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	me := s.auth.create(rec, "owner")
+	cookie := rec.Result().Cookies()[0]
+	r := httptest.NewRequest("PUT", "http://127.0.0.1:8787/api/panel-access", strings.NewReader(`{"mode":"local"}`))
+	r.RemoteAddr = "192.0.2.4:9900"
+	r.AddCookie(cookie)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-CSRF-Token", me.CSRF)
+	result := httptest.NewRecorder()
+	h.ServeHTTP(result, r)
+	policy, e := readPanelAccess(st.dir)
+	if result.Code != 200 || !strings.Contains(result.Body.String(), "temporary") || e != nil || policy.Mode != "public" || s.panelAllowed(r) {
+		t.Fatal("policy persisted or did not apply")
+	}
+	if w := request(h, "PUT", "/api/panel-access", PanelAccess{Mode: "public"}, cookie, me.CSRF); w.Code != 200 || !s.panelAllowed(r) {
+		t.Fatal("permitted session failed to recover access")
+	}
+	if w := request(h, "POST", "/api/backup", map[string]string{}, nil, ""); w.Code != 401 {
+		t.Fatal("backup requires login")
+	}
+	body := map[string]any{"password": pass, "passphrase": "this is an archive password"}
+	p, err := svc.CreatePeer(context.Background(), "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := request(h, "POST", "/api/backup", body, cookie, me.CSRF)
+	var resultData map[string]string
+	if b.Code != 200 || json.Unmarshal(b.Body.Bytes(), &resultData) != nil || !strings.HasPrefix(resultData["archive"], archiveHeader) {
+		t.Fatal("bad export", b.Code)
+	}
+	op := ClientChange{IDs: []string{p.ID}, Action: "edit", Name: "changed", Group: "test", Quota: 1 << 30, Options: &ClientConfigOptions{Endpoint: "example.com"}}
+	if w := request(h, "POST", "/api/clients", op, cookie, me.CSRF); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	body["archive"] = resultData["archive"]
+	w := request(h, "POST", "/api/restore", body, cookie, me.CSRF)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "count") {
+		t.Fatal("preview failed", w.Code)
+	}
+	current, _ := st.Peers()
+	if current[0].Name != "changed" {
+		t.Fatal("preview wrote state")
+	}
+	body["confirm"] = true
+	if w = request(h, "POST", "/api/restore", body, cookie, me.CSRF); w.Code != 200 {
+		t.Fatal("restore failed", w.Code)
+	}
+	current, _ = st.Peers()
+	if current[0].Name != "test" || current[0].PublicKey != p.PublicKey {
+		t.Fatal("restore did not preserve keys")
+	}
+}
+func TestClientWritesDoNotRewriteNeighbors(t *testing.T) {
+	st, svc, _ := fixture(t, "demo")
+	peers, _ := st.Peers()
+	_, err := st.db.Exec("CREATE TEMP TRIGGER guard BEFORE UPDATE ON peers WHEN OLD.id!='" + peers[0].ID + "' BEGIN SELECT RAISE(ABORT,'unrelated write'); END")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &measuredEngine{fail: true}
+	svc.engine = m
+	until := time.Now().AddDate(0, 1, 0)
+	c := ClientChange{IDs: []string{peers[0].ID}, Action: "edit", Name: "new", ExpiresAt: &until}
+	if e := svc.changeClients(context.Background(), c); e != nil || m.applies != 0 {
+		t.Fatal("metadata change touched network", e)
+	}
+	if e := svc.changeClients(context.Background(), ClientChange{IDs: c.IDs, Action: "pause"}); e == nil {
+		t.Fatal("ignored apply failure")
+	}
+	after, _ := st.Peers()
+	if !after[0].Enabled || after[0].Name != "new" || !after[0].ExpiresAt.Equal(until) {
+		t.Fatal("unexpected state")
 	}
 }

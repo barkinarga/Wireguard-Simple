@@ -236,15 +236,22 @@ wgs_rollback() {
   if ((WGS_BINARY_EXISTED)); then wgs_replace_binary "$WGS_TEMP/previous-binary" || failed=1; else rm -f -- "$WGS_BIN_DIR/wgsimple" || failed=1; fi
   if ((WGS_UNIT_EXISTED)); then cp -p -- "$WGS_TEMP/previous-unit" "$WGS_UNIT_DIR/wgsimple.service" || failed=1; else systemctl disable wgsimple.service >/dev/null 2>&1 || true; rm -f -- "$WGS_UNIT_DIR/wgsimple.service" || failed=1; fi
   if ((WGS_DB_READY)) && [[ -f $WGS_TEMP/previous-control.db ]]; then
-    rm -f -- "$WGS_STATE_DIR/control.db-journal" "$WGS_STATE_DIR/control.db-wal" "$WGS_STATE_DIR/control.db-shm" || return 1
-    local suffix
+    local suffix staged
+    staged=$(mktemp -d "$WGS_STATE_DIR/.restore.XXXXXX") || return 1
+    # Stage every part on the same filesystem before touching any live file.
     for suffix in '' -journal -wal -shm; do
       if [[ -f $WGS_TEMP/previous-control.db$suffix ]]; then
-        local staged
-        staged=$(mktemp "$WGS_STATE_DIR/.restore.XXXXXX") || return 1
-        install -m 0600 "$WGS_TEMP/previous-control.db$suffix" "$staged" && mv -f -- "$staged" "$WGS_STATE_DIR/control.db$suffix" || return 1
+        install -m 0600 "$WGS_TEMP/previous-control.db$suffix" "$staged/control.db$suffix" || return 1
       fi
     done
+    for suffix in '' -journal -wal -shm; do
+      if [[ -f $staged/control.db$suffix ]]; then
+        mv -f -- "$staged/control.db$suffix" "$WGS_STATE_DIR/control.db$suffix" || return 1
+      else
+        rm -f -- "$WGS_STATE_DIR/control.db$suffix" || return 1
+      fi
+    done
+    rmdir -- "$staged" || return 1
   fi
   if ((WGS_NETWORK_NEW)); then
     systemctl stop wgsimple-network.service >/dev/null 2>&1 || true

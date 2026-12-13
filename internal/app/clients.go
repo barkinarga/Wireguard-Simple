@@ -230,7 +230,7 @@ func (s *Service) changeClients(ctx context.Context, c ClientChange) error {
 				p.ExpiresAt = c.ExpiresAt
 				p.Quota = c.Quota
 				if p.QuotaPaused && !p.exceeded(now) {
-					p.Enabled = true
+					p.Enabled = !p.expiredAt(now)
 					p.QuotaPaused = false
 				}
 				if p.Enabled && p.exceeded(now) {
@@ -246,6 +246,9 @@ func (s *Service) changeClients(ctx context.Context, c ClientChange) error {
 	if len(ids) > 0 {
 		return errors.New("Client not found")
 	}
+	if c.Action == "edit" && serverConfig(server, old, true) == serverConfig(server, next, true) {
+		return s.store.SaveControl(server, next)
+	}
 	return s.applyControl(ctx, server, old, server, next)
 }
 func (s *HTTPServer) clients(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +260,11 @@ func (s *HTTPServer) clients(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err.Error())
 		return
 	}
-	s.service.Event("info", "peer."+c.Action, fmt.Sprintf("Client operation %s (%d)", c.Action, len(c.IDs)))
+	level := "info"
+	if c.Action == "delete" || c.Action == "rotate" {
+		level = "warning"
+	}
+	s.service.Event(level, "peer."+c.Action, fmt.Sprintf("Client operation %s (%d)", c.Action, len(c.IDs)))
 	s.service.Collect(r.Context())
 	jsonResponse(w, 200, true)
 }

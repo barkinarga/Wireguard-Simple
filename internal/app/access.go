@@ -167,5 +167,6 @@ func (s *HTTPServer) updatePanelAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	s.access.config = p
 	s.access.fallback = nil
+	s.service.Event("warning", "auth.access", "Panel access policy changed")
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }

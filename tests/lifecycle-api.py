@@ -110,6 +110,9 @@ if __name__ == '__main__':
         main()
     except Exception as exc:
         # HTTP response bodies and control data can contain secrets.
-        print('Lifecycle API check failed: ' + type(exc).__name__
+        tb = exc.__traceback__
+        while tb.tb_next and tb.tb_next.tb_frame.f_code.co_filename == __file__:
+            tb = tb.tb_next
+        print('Lifecycle API check failed at line ' + str(tb.tb_lineno) + ' ' + type(exc).__name__
             + (' (HTTP ' + str(exc.code) + ')' if hasattr(exc, 'code') else ''), file=sys.stderr)
         sys.exit(1)

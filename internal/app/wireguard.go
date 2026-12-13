@@ -322,10 +322,9 @@ func parseImport(raw, iface string) (Server, []Peer, error) {
 	if len(raw) > 256*1024 {
 		return Server{}, nil, errors.New("File must be at most 256 KB")
 	}
-	s := DefaultServer(iface)
-	s.Endpoint = ""
-	s.PrivateKey = ""
-	s.PublicKey = ""
+	// A configuration file without DNS should inherit saved preferences, not
+	// the host resolver. Parsing must never depend on external commands.
+	s := Server{Interface: iface, Name: "Main server", Port: 51820, MTU: 1420, Address: "10.64.0.1/24", AllowedIPs: "0.0.0.0/0"}
 	peers := []Peer{}
 	section := ""
 	seenPeer := map[string]bool{}

@@ -158,12 +158,12 @@ func (s *Store) saveControl(server Server, peers []Peer, migrating bool) error {
 	if err = rows.Close(); err != nil {
 		return err
 	}
-	pending := map[string]Peer{}
+	pending := map[string]bool{}
 	for _, p := range peers {
 		if _, dup := pending[p.ID]; dup {
 			return errors.New("Duplicate client")
 		}
-		pending[p.ID] = p
+		pending[p.ID] = true
 	}
 	for id := range current {
 		if _, keep := pending[id]; !keep {
