@@ -80,6 +80,41 @@ func PrepareInternet(ctx context.Context, store *Store, configDir string) (resul
 	activePeers := unexpiredPeers(peers, now)
 	// A stopped configuration may be restored only when it matches our database.
 	path := filepath.Join(configDir, s.Interface+".conf")
+	// Record only resources created by this attempt. Do not destroy pre-existing devices.
+	if st, e := os.Lstat(path); e == nil && !st.Mode().IsRegular() {
+		return errors.New("WireGuard configuration must be a regular file")
+	}
+	prior, readConfigErr := os.ReadFile(path)
+	if readConfigErr != nil && !os.IsNotExist(readConfigErr) {
+		return readConfigErr
+	}
+	_, linkErr := os.Stat(filepath.Join("/sys/class/net", s.Interface))
+	if linkErr != nil && !os.IsNotExist(linkErr) {
+		return linkErr
+	}
+	created := false
+	defer func() {
+		if result == nil || !created {
+			return
+		}
+		cleanup := context.WithoutCancel(ctx)
+		key, e := command(cleanup, "wg", []string{"show", s.Interface, "public-key"}, "")
+		if e != nil || strings.TrimSpace(string(key)) != s.PublicKey {
+			result = errors.Join(result, errors.New("Could not verify new interface for cleanup"))
+			return
+		}
+		_, e = command(cleanup, "ip", []string{"link", "delete", "dev", s.Interface}, "")
+		result = errors.Join(result, e)
+		current, e := os.ReadFile(path)
+		if e == nil && string(current) == serverConfig(s, activePeers, true) {
+			if readConfigErr == nil {
+				e = atomicFile(path, prior, 0600)
+			} else {
+				e = os.Remove(path)
+			}
+			result = errors.Join(result, e)
+		}
+	}()
 	if st, e := os.Lstat(path); e == nil {
 		if !st.Mode().IsRegular() {
 			return errors.New("WireGuard configuration must be a regular file")
@@ -95,10 +130,14 @@ func PrepareInternet(ctx context.Context, store *Store, configDir string) (resul
 			if e = startManagedInterface(ctx, s, activePeers, command); e != nil {
 				return e
 			}
+			created = true
 		}
 	}
 	if err = engine.Apply(ctx, s, activePeers); err != nil {
 		return err
+	}
+	if linkErr != nil {
+		created = true
 	}
 	oldForward, err := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
 	if err != nil {

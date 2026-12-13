@@ -14,11 +14,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
 
 type session struct {
+	Last       time.Time
+	Device     string
 	User, CSRF string
 	Expires    time.Time
 }
@@ -27,6 +30,7 @@ type attempt struct {
 	Count int
 }
 type Auth struct {
+	idle         time.Duration
 	mu           sync.Mutex
 	sessions     map[[32]byte]session
 	attempts     map[string]attempt
@@ -57,7 +61,7 @@ func (a *Auth) allowed(ip string) bool {
 	a.attempts[ip] = v
 	return v.Count <= 5
 }
-func (a *Auth) create(w http.ResponseWriter, user string) session {
+func (a *Auth) create(w http.ResponseWriter, user string, agent ...string) session {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
@@ -73,7 +77,14 @@ func (a *Auth) create(w http.ResponseWriter, user string) session {
 		}
 	}
 	raw := token(32)
-	s := session{User: user, CSRF: token(24), Expires: now.Add(12 * time.Hour)}
+	device := ""
+	if len(agent) > 0 {
+		device = agent[0]
+		if len(device) > 128 {
+			device = device[:128]
+		}
+	}
+	s := session{Last: now, Device: device, User: user, CSRF: token(24), Expires: now.Add(12 * time.Hour)}
 	a.sessions[sha256.Sum256([]byte(raw))] = s
 	http.SetCookie(w, &http.Cookie{Name: "wgs_session", Value: raw, Path: "/", HttpOnly: true, Secure: a.Secure, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 3600})
 	return s
@@ -87,7 +98,11 @@ func (a *Auth) get(r *http.Request) (session, bool) {
 	defer a.mu.Unlock()
 	key := sha256.Sum256([]byte(c.Value))
 	s, ok := a.sessions[key]
-	if ok && time.Now().Before(s.Expires) {
+	if ok && a.active(s, time.Now()) {
+		if r.Method == "POST" && r.URL.Path == "/api/security" && r.Header.Get("X-CSRF-Token") == s.CSRF {
+			s.Last = time.Now()
+			a.sessions[key] = s
+		}
 		return s, true
 	}
 	delete(a.sessions, key)
@@ -128,7 +143,7 @@ func (s *HTTPServer) authRateKey(r *http.Request) string {
 	return source.String()
 }
 func hashPassword(password string) (string, error) {
-	if len(password) < 12 || len(password) > 256 {
+	if utf8.RuneCountInString(password) < 12 || utf8.RuneCountInString(password) > 256 {
 		return "", errors.New("Password must contain 12–256 characters")
 	}
 	salt := make([]byte, 16)
@@ -139,7 +154,7 @@ func hashPassword(password string) (string, error) {
 	return fmt.Sprintf("$argon2id$v=19$m=32768,t=3,p=1$%s$%s", base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
 }
 func verifyPassword(encoded, password string) bool {
-	if len(password) > 256 {
+	if len(password) > 1024 {
 		return false
 	}
 	p := strings.Split(encoded, "$")

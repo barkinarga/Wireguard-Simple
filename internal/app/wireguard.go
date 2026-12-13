@@ -126,7 +126,18 @@ func parseDump(raw string) ([]RuntimePeer, error) {
 		if ep == "(none)" {
 			ep = ""
 		}
-		out = append(out, RuntimePeer{PublicKey: p[0], Endpoint: ep, Handshake: t, Rx: rx, Tx: tx})
+		keepalive := 0
+		if p[7] != "off" {
+			keepalive, e = strconv.Atoi(p[7])
+			if e != nil || keepalive < 0 || keepalive > 65535 {
+				return nil, errors.New("Invalid keepalive")
+			}
+		}
+		psk := p[1]
+		if psk == "(none)" {
+			psk = ""
+		}
+		out = append(out, RuntimePeer{PresharedKey: psk, PublicKey: p[0], Address: p[3], Keepalive: keepalive, Endpoint: ep, Handshake: t, Rx: rx, Tx: tx})
 	}
 	return out, scanner.Err()
 }
@@ -142,6 +153,9 @@ func serverConfig(s Server, peers []Peer, quick bool) string {
 			continue
 		}
 		fmt.Fprintf(&b, "\n[Peer]\nPublicKey = %s\nAllowedIPs = %s\n", p.PublicKey, p.Address)
+		if p.Keepalive > 0 {
+			fmt.Fprintf(&b, "PersistentKeepalive = %d\n", p.Keepalive)
+		}
 		if p.PresharedKey != "" {
 			fmt.Fprintf(&b, "PresharedKey = %s\n", p.PresharedKey)
 		}
@@ -379,8 +393,10 @@ func parseImport(raw, iface string) (Server, []Peer, error) {
 			case "AllowedIPs":
 				peer.Address = v
 			case "PersistentKeepalive":
-				if v != "0" && v != "25" {
-					return s, nil, errors.New("Custom keepalive is not supported by this import version")
+				n, e := strconv.Atoi(v)
+				peer.Keepalive = n
+				if e != nil || n < 0 || n > 65535 {
+					return s, nil, errors.New("Invalid keepalive")
 				}
 			default:
 				return s, nil, errors.New("Unsupported client field: " + k)

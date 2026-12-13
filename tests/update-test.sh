@@ -15,6 +15,9 @@ systemctl() {
   printf 'argv[]=/usr/local/bin/wgsimple --listen %s %s ;\n' "$LISTEN" "$TLS_FLAGS"
 }
 ip() { printf '%s\n' '2: eth0 inet 198.51.100.10/24 scope global eth0'; }
+gh() {
+  [[ $1 == attestation && $2 == verify && $3 == "$CASE_DIR/latest.run" && $* == *"--source-ref refs/heads/readme"* && $SCENARIO != unsigned ]]
+}
 curl() {
   printf '%s\n' "$*" >> "$CASE_DIR/requests"
   local output= arg url=${!#} previous=
@@ -69,7 +72,7 @@ grep -Fxq -- 'wg1' "$CHILD_ARGS"
 [[ $(wc -l < "$CASE_DIR/requests") -eq 3 ]]
 printf '%s\n' 'PASS verified pinned update, option forwarding and recursion prevention'
 
-for mode in corrupt duplicate failed-download bad-url unavailable; do
+for mode in unsigned corrupt duplicate failed-download bad-url unavailable; do
   prepare "$mode"; SCENARIO=$mode
   check_result 1
   [[ ! -e $CHILD_ARGS ]]

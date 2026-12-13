@@ -66,6 +66,12 @@ if [[ ${1:-} == --failed-update-worker ]]; then
   printf old-control > "$WGS_STATE_DIR/control.db"
   touch "$CASE_DIR/active" "$CASE_DIR/enabled"
   wgs_ready() { printf changed-control > "$WGS_STATE_DIR/control.db"; printf stale-journal > "$WGS_STATE_DIR/control.db-journal"; return 1; }
+  if [[ $2 == */partial ]]; then
+    cp() {
+      if [[ ${!#} == "$WGS_TEMP/previous-control.db" ]]; then printf old > "$WGS_TEMP/previous-control.db"; return 1; fi
+      command cp "$@"
+    }
+  fi
   trap wgs_finish EXIT
   wgs_install
   exit 0
@@ -201,6 +207,10 @@ mkdir "$TEST_DIR/no-start"
 )
 printf '%s\n' 'PASS no-start mode'
 
+mkdir "$TEST_DIR/partial"
+if bash "$0" --failed-update-worker "$TEST_DIR/partial" > "$TEST_DIR/partial-output" 2>&1; then exit 1; fi
+assert_equal "$(cat "$TEST_DIR/partial/state/control.db")" old-control
+printf '%s\n' 'PASS failed database copy never replaces the original'
 mkdir "$TEST_DIR/rollback"
 set +e
 bash "$0" --failed-update-worker "$TEST_DIR/rollback" > "$TEST_DIR/rollback-output" 2>&1

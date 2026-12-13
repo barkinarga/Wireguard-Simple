@@ -86,6 +86,7 @@ func NewService(store *Store, engine Engine, mode, version string) (*Service, er
 		}
 	}
 	s.Event("info", "system.start", "Management panel started")
+	s.expire(context.Background())
 	s.Collect(context.Background())
 	return s, nil
 }
@@ -94,7 +95,14 @@ func (s *Service) Run(ctx context.Context) {
 	for {
 		cfg, err := s.store.Settings()
 		if err != nil {
-			return
+			s.monitorError()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
+			s.expire(ctx)
+			continue
 		}
 		s.mu.RLock()
 		recent := time.Since(s.lastView) < 15*time.Second
@@ -113,6 +121,7 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		case <-s.wake:
 			t.Stop()
+			s.expire(ctx)
 			s.Collect(ctx)
 		case <-t.C:
 			s.expire(ctx)
@@ -160,14 +169,17 @@ func (s *Service) Collect(ctx context.Context) {
 	defer s.changeMu.Unlock()
 	server, err := s.store.Server()
 	if err != nil {
+		s.monitorError()
 		return
 	}
 	cfg, err := s.store.Settings()
 	if err != nil {
+		s.monitorError()
 		return
 	}
 	peers, err := s.store.Peers()
 	if err != nil {
+		s.monitorError()
 		return
 	}
 	rt, up, readErr := s.engine.Read(ctx, server, peers)
@@ -177,6 +189,11 @@ func (s *Service) Collect(ctx context.Context) {
 		byKey[p.PublicKey] = p
 	}
 	warnings := []string{}
+	if readErr == nil && up {
+		if e := s.account(ctx, server, peers, byKey, cfg, now); e != nil {
+			warnings = append(warnings, e.Error())
+		}
+	}
 	if readErr != nil {
 		warnings = append(warnings, readErr.Error())
 	}
@@ -187,7 +204,7 @@ func (s *Service) Collect(ctx context.Context) {
 	point := Point{Time: now}
 	dt := now.Sub(s.lastPoll).Seconds()
 	for _, p := range peers {
-		v := PeerView{ID: p.ID, Name: p.Name, Address: p.Address, PublicKey: p.PublicKey, Enabled: p.Enabled, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, HasConfig: p.PrivateKey != "", Status: "idle"}
+		v := PeerView{Group: p.Group, Quota: p.Quota, QuotaPaused: p.QuotaPaused, Usage: p.Usage, Options: p.ClientConfig, ID: p.ID, Name: p.Name, Address: p.Address, PublicKey: p.PublicKey, Enabled: p.Enabled, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, HasConfig: p.PrivateKey != "", Status: "idle"}
 		if !p.Enabled {
 			v.Status = "disabled"
 		}
@@ -267,7 +284,7 @@ func (s *Service) applyControl(ctx context.Context, old Server, oldPeers []Peer,
 		return err
 	}
 	if err := s.store.SaveControl(next, peers); err != nil {
-		if rollbackErr := s.engine.Apply(ctx, old, oldPeers); rollbackErr != nil {
+		if rollbackErr := s.engine.Apply(context.WithoutCancel(ctx), old, oldPeers); rollbackErr != nil {
 			return errors.New("Save and rollback failed; check configuration from the Linux console")
 		}
 		return errors.New("Save failed; previous WireGuard configuration restored")
@@ -393,6 +410,10 @@ func (s *Service) ChangePeer(ctx context.Context, id string, enabled *bool, remo
 				if *enabled && p.expiredAt(time.Now()) {
 					return errors.New("An expired client cannot be enabled")
 				}
+				if *enabled && p.exceeded(time.Now()) {
+					return errors.New("Monthly quota reached")
+				}
+				p.QuotaPaused = false
 				p.Enabled = *enabled
 			}
 		}
@@ -431,43 +452,8 @@ func (s *Service) UpdateServer(ctx context.Context, input Server) error {
 			}
 		}
 	}
+	if input.Port != old.Port && s.mode == "live" {
+		return s.changePort(ctx, old, input, peers)
+	}
 	return s.applyControl(ctx, old, peers, input, peers)
-}
-func (s *Service) Import(ctx context.Context, raw string) error {
-	s.changeMu.Lock()
-	defer s.changeMu.Unlock()
-	old, err := s.store.Server()
-	if err != nil {
-		return err
-	}
-	server, peers, err := parseImport(raw, old.Interface)
-	if err != nil {
-		return err
-	}
-	server.Name = old.Name
-	server.Endpoint = old.Endpoint
-	// Import attaches to a running matching interface; it does not start or
-	// overwrite a VPN. Every later mutation still checks the public key.
-	if s.mode == "live" {
-		if _, up, e := s.engine.Read(ctx, server, peers); e != nil || !up {
-			return errors.New("Start the existing WireGuard interface before importing")
-		}
-	}
-	return s.store.SaveControl(server, peers)
-}
-func (s *Service) expire(ctx context.Context) {
-	peers, err := s.store.Peers()
-	if err != nil {
-		return
-	}
-	for _, p := range peers {
-		if p.Enabled && p.expiredAt(time.Now()) {
-			off := false
-			if err = s.ChangePeer(ctx, p.ID, &off, false); err == nil {
-				s.Event("info", "peer.expire", "Client expired: "+p.Name)
-			} else {
-				s.Event("error", "peer.expire", "Could not disable expired client")
-			}
-		}
-	}
 }

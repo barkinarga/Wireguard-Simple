@@ -116,7 +116,7 @@ wgs_bootstrap_dependencies() {
       --no-deps) WGS_DEPS=0 ;;
       --no-network) WGS_NETWORK=off ;;
       --configure-network) WGS_NETWORK=on ;;
-      --no-start|--no-update-check) ;;
+      --local-panel|--no-start|--no-update-check) ;;
       --interface) [[ $# -ge 1 && $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,14}$ ]] || { wgs_fail 'Invalid or missing interface name'; return 1; }; shift ;;
       *) wgs_fail "Unknown package option: $arg"; return 1 ;;
     esac
