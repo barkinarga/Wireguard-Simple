@@ -456,6 +456,25 @@ func (s *HTTPServer) updateSettings(w http.ResponseWriter, r *http.Request) {
 func (s *HTTPServer) clearHistory(w http.ResponseWriter, r *http.Request) {
 	s.service.changeMu.Lock()
 	err := s.store.ClearTelemetry()
+	if err == nil {
+		var peers []Peer
+		var server Server
+		server, err = s.store.Server()
+		if err == nil {
+			peers, err = s.store.Peers()
+		}
+		if err == nil {
+			for i := range peers {
+				if peers[i].Quota == 0 {
+					peers[i].Usage = Usage{}
+				} else {
+					peers[i].Usage.Daily = 0
+					peers[i].Usage.Weekly = 0
+				}
+			}
+			err = s.store.SaveControl(server, peers)
+		}
+	}
 	s.service.changeMu.Unlock()
 	if err != nil {
 		apiError(w, 500, "Could not clear history")

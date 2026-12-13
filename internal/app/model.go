@@ -264,10 +264,10 @@ func publicFromPrivate(s string) (string, error) {
 }
 func validKey(s string) bool {
 	b, e := base64.StdEncoding.DecodeString(s)
-	return e == nil && len(b) == 32
+	return e == nil && len(b) == 32 && base64.StdEncoding.EncodeToString(b) == s
 }
 func validateCIDRs(s string) error {
-	if len(s) > 2048 || strings.TrimSpace(s) == "" {
+	if strings.ContainsAny(s, "\r\n\x00") || len(s) > 2048 || strings.TrimSpace(s) == "" {
 		return errors.New("Allowed IPs is empty or too long")
 	}
 	for _, v := range strings.Split(s, ",") {

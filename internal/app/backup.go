@@ -111,18 +111,15 @@ func (s *Store) RestoreFresh(raw, secret, iface string) error {
 		return e
 	}
 	var n int
-	if e = s.db.QueryRow("SELECT (SELECT COUNT(*) FROM peers)+(SELECT COUNT(*) FROM admin)+(SELECT COUNT(*) FROM config WHERE key='mode')").Scan(&n); e != nil || n != 0 || a.Server.Interface != iface {
+	if e = s.db.QueryRow("SELECT (SELECT COUNT(*) FROM peers)+(SELECT COUNT(*) FROM admin)+(SELECT COUNT(*) FROM config WHERE key IN ('mode','migrated'))").Scan(&n); e != nil || n != 0 || a.Server.Interface != iface {
 		return errors.New("Migration requires a fresh data directory and matching interface")
 	}
-	return s.SaveControl(a.Server, a.Peers)
+	return s.saveControl(a.Server, a.Peers, true)
 }
 func (s *HTTPServer) backup(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Passphrase, Archive, Password string
 		Confirm                       bool
-	}
-	if !decode(w, r, &in) {
-		return
 	}
 	if !s.auth.allowed(s.authRateKey(r)) {
 		apiError(w, 429, "Wait one minute")
@@ -133,6 +130,9 @@ func (s *HTTPServer) backup(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-s.auth.passwordSlot }()
 	default:
 		apiError(w, 429, "Another verification is in progress")
+		return
+	}
+	if !decode(w, r, &in) {
 		return
 	}
 	if s.mode != "demo" {

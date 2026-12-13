@@ -99,6 +99,8 @@ install_package "$candidate"
 [[ $(/usr/local/bin/wgsimple --version) == "$expected" ]]
 api create
 vpn
+api features
+vpn
 echo 'PASS clean install of the exact candidate package and real systemd services'
 
 # A separate clean installation of the previous published stable release is

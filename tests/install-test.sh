@@ -312,3 +312,19 @@ for transport in https http; do
   )
 done
 printf '%s\n' 'PASS self-signed HTTPS readiness and preserved loopback HTTP fallback'
+
+(
+  source "$ROOT/scripts/install.sh"
+  systemctl() { if [[ $1 == show ]]; then printf 'argv[]=wgsimple --listen=0.0.0.0:9443 ;'; fi; return 0; }
+  curl() { [[ ${!#} == https://127.0.0.1:9443/healthz ]]; }
+  sleep() { :; }
+  wgs_ready
+)
+mkdir "$TEST_DIR/loopback"
+(
+  prepare_case "$TEST_DIR/loopback"
+  wgs_arguments --local-panel
+  wgs_install > "$CASE_DIR/output"
+  grep -q -- '--listen 127.0.0.1:8787' "$WGS_UNIT_DIR/wgsimple.service"
+)
+printf '%s\n' 'PASS custom port readiness and local-only fresh installs'

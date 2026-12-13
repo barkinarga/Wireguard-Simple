@@ -455,3 +455,14 @@ progress::-webkit-progress-value { background: var(--green); }
 progress::-moz-progress-bar { background: var(--green); }
 .legend.rx { background: var(--green); }
 .legend.tx { background: repeating-linear-gradient(to right, #64788e 0 4px, transparent 4px 6px); width: 14px; height: 3px; border-radius: 0; }
+.night :is(.page-head,.peer-summary) { background: transparent; }
+.night :is(.panel-form-footer,.form-actions,.policy-note,.info-strip,.metrics-info,.server-info-card code,.chart-wait,.filter-tabs button span,.icon-btn,.segmented,.qr-warning,.auth-security,.top-avatar,.advanced-fields,.config-preview,.sub-panel,.chart-footer,.warning-bar,.demo-notice,.key-label,.advanced-summary,.form-section,.storage-summary,.health-panel,.resource-row) { background:#223c34; color:var(--ink); border-color:var(--line); }
+.night .connection { color:#a9e0c4; }
+.night .connection.offline { color:#ffbca5; }
+.night .peer-table :is(td,th) { border-color:var(--line); color:var(--ink); }
+.night :is(.filter-tabs button.selected,.nav-item.active,.segmented button.active) { background:#315c50; color:#eafff6; }
+.night :is(.modal-head .icon-btn,.btn.secondary:hover) { background:#2c4d44; color:var(--ink); }
+.night .peer-summary strong { color:var(--ink); }
+.night .tool-panel label { color:var(--ink); }
+.night .tool-panel select { background:#223c34; }
+.night .tool-form summary { color:var(--green); }

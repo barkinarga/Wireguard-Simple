@@ -335,7 +335,11 @@ wgs_install() {
   wgs_message '      Verify the certificate fingerprint over SSH before accepting.'
   wgs_heading 33 'Firewall:'
   if [[ -n $WGS_FIREWALL_STATUS ]]; then wgs_message "  $WGS_FIREWALL_STATUS"; fi
-  wgs_message '  Allow TCP 8787 in your server/provider firewall for panel access.'
+  if [[ $WGS_PANEL_LISTEN == 127.0.0.1:* && $WGS_UNIT_EXISTED == 0 ]]; then
+    wgs_message '  Use an SSH tunnel to access the local panel.'
+  else
+    wgs_message '  Check the panel TCP port in your provider firewall.'
+  fi
   wgs_message '  Allow your WireGuard UDP port in the provider firewall (default: 51820).'
   wgs_message ''
 }

@@ -154,28 +154,26 @@ func PrepareInternet(ctx context.Context, store *Store, configDir string) (resul
 	if readErr == nil && !strings.HasPrefix(string(oldFile), "# WireGuard Simple managed") {
 		return errors.New("Existing forwarding file is not owned by WireGuard Simple")
 	}
-	rollback := func() {
-		_, _ = command(context.WithoutCancel(ctx), "sysctl", []string{"-w", "net.ipv4.ip_forward=" + strings.TrimSpace(string(oldForward))}, "")
+	rollback := func() error {
+		_, restoreErr := command(context.WithoutCancel(ctx), "sysctl", []string{"-w", "net.ipv4.ip_forward=" + strings.TrimSpace(string(oldForward))}, "")
 		if readErr == nil {
-			_ = atomicFile(sysPath, oldFile, 0600)
+			restoreErr = errors.Join(restoreErr, atomicFile(sysPath, oldFile, 0600))
 		} else {
-			_ = os.Remove(sysPath)
+			restoreErr = errors.Join(restoreErr, os.Remove(sysPath))
 		}
+		return restoreErr
 	}
 	if err = atomicFile(sysPath, []byte("# WireGuard Simple managed IPv4 internet forwarding\nnet.ipv4.ip_forward = 1\n"), 0600); err != nil {
 		return err
 	}
 	if _, err = command(ctx, "sysctl", []string{"-w", "net.ipv4.ip_forward=1"}, ""); err != nil {
-		rollback()
-		return err
+		return errors.Join(err, rollback())
 	}
 	if err = f.configure(ctx, s, uplink, 0, true); err != nil {
-		rollback()
-		return err
+		return errors.Join(err, rollback())
 	}
 	if _, err = command(ctx, "nft", []string{"--file", "-"}, plan); err != nil {
-		rollback()
-		return errors.New("NAT update failed; previous firewall transaction and forwarding setting preserved")
+		return errors.Join(errors.New("NAT update failed"), rollback())
 	}
 	// nft applies the entire replacement atomically; failure preserves it.
 	return nil

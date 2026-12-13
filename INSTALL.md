@@ -153,3 +153,50 @@ If repositories, connectivity or subscription access cannot provide the packages
 CentOS Stream 10 is covered by an executable-header regression test that starts without tar. Container checks exercise dependency setup and package extraction, not a complete booted VM or every provider image. WireGuard-capable kernel and running systemd requirements remain unchanged.
 
 A runtime-only NetworkManager binding of the actual uplink to firewalld's default zone is accepted when the permanent configuration leaves that interface unbound; both have the same effective zone. This exception does not ignore port/service/rule differences or assignments to other zones. Managed network setup writes a private `network-managed` intent marker in the data directory so a normal retry can resume after a failed fresh installation. Failed installations from older versions without that marker may need one explicit `--configure-network` retry.
+
+## Account safety and maintenance
+
+**New installations** accept `--local-panel` to listen only on 127.0.0.1. Use an SSH tunnel and open `http://127.0.0.1:8787` inside it. The default remains public HTTPS. Existing service files are preserved. With a custom listener, readiness uses its effective port on IPv4 loopback. A listener bound exclusively to another IP or a custom Origin may require `--no-start` and a manual readiness check.
+
+In Settings, open **Sessions · TOTP**. Use your password to start enrollment. Enter the displayed key in an authenticator using six digits and a 30-second period. Confirm with a fresh code and your password within five minutes. Codes are single-use. Enrollment revokes other sessions. Keep server time synchronized. To recover with local administrator access, stop the service, run `sudo wgsimple --reset-totp` with the correct data directory and interface, then restart it. This preserves the password. Idle timeout is optional, in minutes. Zero disables it. Background polling never extends the 12-hour session lifetime. Security notices appear inside the panel.
+
+A panel rule excluding the current socket address is temporary for 60 seconds. Save it from a permitted address during that window to keep it. Otherwise the previous rule returns. Maintain SSH access. A reverse proxy’s socket address determines access policy.
+
+### VPN backups
+
+Use **Encrypted backup** and a unique passphrase of at least 12 characters. Keep the passphrase separately. The .wgs file uses Argon2id and AES-256-GCM. It includes server and client keys, device options, expiry dates, groups and quota state. Administrator credentials, TOTP, TLS identity, admission rules, general monitoring preferences and telemetry remain local.
+
+**Restore VPN** requires the same interface, key, address, port and MTU. Review the client count before confirming. Restoration replaces clients and keys, including later revocations. Save the current state first. Older backups can reinstate previously deleted clients. Review access after restoring.
+
+For migration to a fresh Linux host, install with `--no-start`, copy the encrypted archive securely, and run the following in Bash before the first startup. Use the original interface name if it differs from wg0.
+
+```bash
+read -rs -p "Backup passphrase: " WGS_PASS
+printf '\n'
+printf '%s\n' "$WGS_PASS" | sudo wgsimple --interface wg0 --restore-vpn /root/vpn.wgs
+unset WGS_PASS
+```
+
+After successful import, retire the old instance before using its server identity. Start the network and panel services, set up the new administrator, check the firewall and change the endpoint if needed. A running interface, an existing VPN file or an initialized data directory blocks migration.
+
+### Devices and accounting
+
+Use client details to edit a group, name, expiry, DNS and connection options. Search by group or select multiple clients. Resume manually paused or expired devices explicitly after renewal. Rotating a standard device's keys invalidates its previous configuration immediately. Install the replacement profile on the device. Use maintenance procedures for routed clients.
+
+The import preview checks the running interface, public keys, addresses, keepalives and shared keys. Existing clients keep their private keys and access limits. Paused entries are retained. An active client missing from the file or a disabled client present in the file stops the import. A new imported client needs its own private key on the device.
+
+A quota of zero is unlimited. Accounting starts from the first observed sample when history or a quota is enabled. Transfers in both directions contribute to daily, ISO-week and monthly totals in UTC. Each displayed GB of quota is 1,073,741,824 bytes. Counts are estimates. Counter resets, long service outages and traffic between checks can cause discrepancies. Checks normally run every 3 to 30 seconds. Quota-paused clients resume on the next UTC month unless expired or manually paused. Current totals are stored in control.db. Clearing history retains counters needed for active monthly quotas.
+
+Diagnostics reports the last sample, local resources and device state. It cannot verify external firewalls. On managed networks, a UDP port change attempts to add the necessary local permissions before applying the change. If the service lacks permission or an external firewall requires manual review, use a maintenance window. Verify provider rules, update existing client profiles and review old port rules yourself. Unrelated firewall rules are preserved.
+
+### Signed packages and update checks
+
+Starting with the first signed v0.5.0 release, the release job publishes a GitHub build attestation. For independent verification before first execution, run the following with a recent authenticated GitHub CLI after downloading the installer.
+
+```bash
+gh attestation verify wgsimple-install.run --repo barkinarga/Wireguard-Simple \
+  --signer-workflow barkinarga/Wireguard-Simple/.github/workflows/build-release.yml \
+  --source-ref refs/heads/readme && sudo bash wgsimple-install.run --no-update-check
+```
+
+A v0.5.0 installer fetching a newer installer requires both the pinned checksum and this attestation check. If GitHub CLI is unavailable to the installer, verify the new file as your regular user before running the command above. Earlier installers use their original verification logic. Running a file directly only checks its embedded payload. The panel checks GitHub for available updates on demand and never installs them itself.

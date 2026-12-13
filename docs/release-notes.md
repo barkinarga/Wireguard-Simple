@@ -1,9 +1,10 @@
-# WireGuard Simple v0.4.16
+# WireGuard Simple v0.5.0
 
-This security update covers client configuration exports, sign-in limits behind a reverse proxy, and managed VPN startup.
+- Verify control database backups before replacement. Recover the monitor after transient read failures and apply expirations together.
+- Compare imports with the running interface, retain known keys and expiry dates, and preserve server-side keepalives.
+- Add optional authenticator codes, idle timeouts, session revocation, temporary lockout protection and encrypted VPN archives.
+- Edit clients and groups, rotate device keys, manage selected clients and optionally enforce monthly quotas.
+- Add current UTC usage totals, connection diagnostics, security notices, a manual update check and system, light and dark themes.
+- Support local-only fresh installs, check configured panel ports, sign future release installers and schedule dependency audits.
 
-- Reject DNS values with line breaks or NUL characters. Configuration downloads and QR codes also check DNS values saved by older versions before exporting them.
-- Use `--trusted-proxy` to separate sign-in limits by IPv4 address or IPv6 /64 behind a configured reverse proxy. Set the proxy to overwrite `X-Real-IP` with the client's address as described in the [installation guide](https://github.com/barkinarga/Wireguard-Simple/blob/v0.4.16/INSTALL.md#panel-access-and-recovery).
-- Skip expired clients when restoring the managed WireGuard interface at startup.
-
-Run the current installer to upgrade an existing installation. See the [installation guide](https://github.com/barkinarga/Wireguard-Simple/blob/v0.4.16/INSTALL.md#update) for update steps.
+Review [installation, recovery and upgrade details](https://github.com/barkinarga/Wireguard-Simple/blob/readme/INSTALL.md) before changing access rules or restoring an archive. A fresh installation continues to allow public panel access by default. Use `--local-panel` for loopback only.

@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -70,6 +72,10 @@ func (s *Service) account(ctx context.Context, server Server, peers []Peer, runt
 	for i := range next {
 		p := &next[i]
 		if !cfg.HistoryEnabled && p.Quota == 0 && !p.QuotaPaused {
+			if p.Usage != (Usage{}) {
+				p.Usage = Usage{}
+				changed = true
+			}
 			continue
 		}
 		r, ok := runtime[p.PublicKey]
@@ -184,10 +190,18 @@ func (s *Service) changeClients(ctx context.Context, c ClientChange) error {
 				p.Enabled = true
 				p.QuotaPaused = false
 			case "rotate":
+				if !strings.HasSuffix(p.Address, "/32") || strings.Contains(p.Address, ",") {
+					return errors.New("Rotate routed clients during maintenance")
+				}
 				p.PrivateKey, p.PublicKey, err = newKeyPair()
 				if err != nil {
 					return err
 				}
+				psk := make([]byte, 32)
+				if _, err = rand.Read(psk); err != nil {
+					return err
+				}
+				p.PresharedKey = base64.StdEncoding.EncodeToString(psk)
 				p.Usage.Tx = 0
 				p.Usage.Rx = 0
 			case "edit":
@@ -341,6 +355,9 @@ func (s *Service) importPlan(ctx context.Context, raw string, preview bool) (out
 			peers = append(peers, p)
 			out.Retained++
 		}
+	}
+	if _, _, e := parseImport(serverConfig(server, peers, true), server.Interface); e != nil {
+		return out, e
 	}
 	if len(peers) > 1024 {
 		return out, errors.New("Client limit is 1024")

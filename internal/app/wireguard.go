@@ -222,7 +222,11 @@ func (l *LiveEngine) Apply(ctx context.Context, s Server, peers []Peer) error {
 		}
 	}
 	peers = unexpiredPeers(peers, time.Now())
-	if err := atomicFile(path, []byte(serverConfig(s, peers, true)), 0600); err != nil {
+	nextConfig := serverConfig(s, peers, true)
+	if len(nextConfig) > 256*1024 {
+		return errors.New("File must be at most 256 KB")
+	}
+	if err := atomicFile(path, []byte(nextConfig), 0600); err != nil {
 		return errors.New("Could not save WireGuard configuration")
 	}
 	var err error
@@ -324,6 +328,7 @@ func parseImport(raw, iface string) (Server, []Peer, error) {
 	s.PublicKey = ""
 	peers := []Peer{}
 	section := ""
+	seenPeer := map[string]bool{}
 	seenInterface := false
 	seen := map[string]bool{}
 	var peer *Peer
@@ -343,6 +348,10 @@ func parseImport(raw, iface string) (Server, []Peer, error) {
 			continue
 		}
 		if line == "[Peer]" {
+			if !seenInterface {
+				return s, nil, errors.New("The [Interface] section must come first")
+			}
+			clear(seenPeer)
 			if len(peers) >= 1024 {
 				return s, nil, errors.New("Client limit is 1024")
 			}
@@ -385,6 +394,10 @@ func parseImport(raw, iface string) (Server, []Peer, error) {
 			}
 		}
 		if section == "peer" && peer != nil {
+			if seenPeer[k] {
+				return s, nil, errors.New("Duplicate client field")
+			}
+			seenPeer[k] = true
 			switch k {
 			case "PublicKey":
 				peer.PublicKey = v

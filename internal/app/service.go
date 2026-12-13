@@ -194,6 +194,21 @@ func (s *Service) Collect(ctx context.Context) {
 			warnings = append(warnings, e.Error())
 		}
 	}
+	if readErr == nil && up && s.mode == "live" {
+		enabled := 0
+		mismatch := false
+		for _, p := range peers {
+			if p.Enabled && !p.expiredAt(now) {
+				enabled++
+				if _, ok := byKey[p.PublicKey]; !ok {
+					mismatch = true
+				}
+			}
+		}
+		if enabled != len(rt) || mismatch {
+			warnings = append(warnings, "Check running WireGuard clients against the saved client list.")
+		}
+	}
 	if readErr != nil {
 		warnings = append(warnings, readErr.Error())
 	}
