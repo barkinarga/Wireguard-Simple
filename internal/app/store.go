@@ -288,17 +288,27 @@ func (s *Store) Record(cfg Settings, kind string, value any) error {
 	}
 	s.teleMu.Lock()
 	defer s.teleMu.Unlock()
+	db, err := s.prepareRecording(cfg)
+	if err != nil {
+		return err
+	}
+	return insertRecord(db, kind, value)
+}
+func (s *Store) prepareRecording(cfg Settings) (*sql.DB, error) {
 	free, _, err := diskSpace(s.dir)
 	if err == nil && free < 64*1024*1024 {
-		return errors.New("Less than 64 MB free disk space: recording paused")
+		return nil, errors.New("Less than 64 MB free disk space: recording paused")
 	}
 	db, err := s.openTelemetry(cfg)
 	if err != nil {
-		return errors.New("Could not open history storage")
+		return nil, errors.New("Could not open history storage")
 	}
 	if err = s.pruneTelemetry(db, cfg); err != nil {
-		return errors.New("Could not complete history cleanup")
+		return nil, errors.New("Could not complete history cleanup")
 	}
+	return db, nil
+}
+func insertRecord(db *sql.DB, kind string, value any) error {
 	b, err := json.Marshal(value)
 	if err != nil {
 		return err

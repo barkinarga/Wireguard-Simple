@@ -14,12 +14,13 @@ import (
 )
 
 type Settings struct {
-	HistoryEnabled bool `json:"historyEnabled"`
-	AuditEnabled   bool `json:"auditEnabled"`
-	MetricsEnabled bool `json:"metricsEnabled"`
-	RetentionDays  int  `json:"retentionDays"`
-	BudgetMB       int  `json:"budgetMB"`
-	SampleSeconds  int  `json:"sampleSeconds"`
+	StandardEnabled bool `json:"standardEnabled"`
+	HistoryEnabled  bool `json:"historyEnabled"`
+	AuditEnabled    bool `json:"auditEnabled"`
+	MetricsEnabled  bool `json:"metricsEnabled"`
+	RetentionDays   int  `json:"retentionDays"`
+	BudgetMB        int  `json:"budgetMB"`
+	SampleSeconds   int  `json:"sampleSeconds"`
 }
 
 func DefaultSettings() Settings { return Settings{RetentionDays: 7, BudgetMB: 32, SampleSeconds: 60} }

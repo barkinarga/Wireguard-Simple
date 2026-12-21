@@ -115,12 +115,17 @@ Live information stays in bounded memory buffers. Persistent recording is opt-in
 | Live monitoring | On |
 | Traffic samples in memory | Last 120 samples |
 | Administrative events in memory | Last 200 events |
+| Standard logging (source IP and connection report) | Off |
 | Persistent traffic history | Off |
 | Persistent administrative history | Off |
 | Prometheus endpoint | Off |
 | Retention when history is enabled | Up to 7 days |
 | History storage budget | 32 MB |
 | Persistent sampling interval | 60 seconds |
+
+Enable **Standard logging** in **Storage & monitoring** and save preferences to include traffic and administrative history. Open **Activity → Connection report** or a client’s report for the latest 200 matching intervals. Filter by client or UTC date. Disabling Standard logging stops source IP recording and hides the report. Traffic and administrative history can then be turned off separately. Clear persistent history to remove stored intervals.
+
+Each row contains the client ID and name, observed source IP (no port), first and last active observation, and estimated server receive/send bytes. No destinations, DNS queries or content are collected. A recent handshake (under three minutes) indicates activity. These are not exact logins or logouts. A source IP change, inactivity, UTC midnight, counter reset, monitoring gap over a minute or panel restart can split an interval. Transfers between intervals can be missed. Rows are saved at first observation, roughly every minute and on transitions. A single observation can show zero duration and bytes. Use the client's UTC totals for quota accounting. Connection records share the history budget and retention limits.
 
 History settings allow 16–512 MB, 1–30 days, and 30–3600-second sampling. The storage budget can cause older records to expire before the retention period. Recording pauses below 64 MB of free disk space; recording errors do not stop WireGuard traffic.
 

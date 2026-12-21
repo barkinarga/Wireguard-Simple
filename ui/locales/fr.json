@@ -422,5 +422,10 @@
   "Connection settings": "Paramètres de connexion",
   "Closes after 60 seconds": "Fermeture dans 60 secondes",
   "Review matching clients before import": "Vérifier les clients avant importation",
-  "Keep matching keys and access limits": "Conserver les clés et limites correspondantes"
+  "Keep matching keys and access limits": "Conserver les clés et limites correspondantes",
+  "Standard logging": "Journalisation standard",
+  "Save source IP changes and estimated connection times with traffic and admin history.": "Enregistrer les changements d’IP source et les horaires estimés avec le trafic et les actions admin.",
+  "Connection report": "Rapport de connexion",
+  "Last 200 matching intervals · First and last observations (UTC), estimated duration and server traffic per source IP.": "200 derniers résultats · Première et dernière observations (UTC), durée estimée et trafic serveur par IP source.",
+  "Date": "Date"
 }

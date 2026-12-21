@@ -2,7 +2,7 @@ import { t, language, locale, languages, setLanguage, initLanguage, serverMessag
 import './design';
 import { clientAddressPreview, clientAddressIssue, normalizeClientAddress } from './client-address';
 export {};
-type Settings = { historyEnabled: boolean; auditEnabled: boolean; metricsEnabled: boolean; retentionDays: number; budgetMB: number; sampleSeconds: number };
+type Settings = { standardEnabled: boolean; historyEnabled: boolean; auditEnabled: boolean; metricsEnabled: boolean; retentionDays: number; budgetMB: number; sampleSeconds: number };
 type Server = { name: string; interface: string; address: string; endpoint: string; port: number; dns: string; allowedIPs: string; mtu: number; publicKey: string };
 type Peer = { group: string; quota: number; quotaPaused: boolean; usage: {daily:number;weekly:number;monthly:number}; options?: {endpoint?:string;allowedIPs?:string;dns?:string;port?:number;mtu?:number;persistentKeepalive?:number}; id: string; name: string; address: string; publicKey: string; enabled: boolean; createdAt: string; expiresAt: string | null; hasConfig: boolean; status: string; endpoint: string; lastHandshake: string | null; rxBytes: number; txBytes: number; rxRate: number; txRate: number };
 type Point = { time: string; rx: number; tx: number; active: number };
@@ -225,11 +225,69 @@ function eventList(events: Event[], compact = false): string {
   if (!events.length) return empty('pulse', t("No activity yet"), t("Administrative actions will appear here."));
   return `<div class="event-list ${compact ? 'compact' : ''}">${events.map(e => `<div class="event-row"><span class="event-symbol ${e.level}">${icon(e.level === 'warning' || e.level === 'error' ? 'info' : e.action.startsWith('peer') ? 'devices' : 'check')}</span><div><strong>${esc(serverMessage(e.detail))}</strong><span>${compact ? ago(e.time) : `${date(e.time)} · ${time(e.time)} · ${esc(e.action)}`}</span></div>${!compact ? `<span class="badge ${e.level === 'warning' ? 'amber' : e.level === 'error' ? 'red' : 'muted'}">${e.level === 'warning' ? t("Warning") : e.level === 'error' ? t("Error") : t("Info")}</span>` : ''}</div>`).join('')}</div>`;
 }
-function activityPage(): string { return `${pageHead(t("OBSERVABILITY"), t("Activity"), t("Client actions, administrator logins, and system events."), `<button class="btn secondary" data-action="export-events">${icon('down')}${t("Export activity")}</button>`)}<section class="panel"><div class="panel-head"><h2>${t("Administrative events")} <span class="count-chip">${state.events.length}</span></h2><span class="badge subtle"><i class="live-dot"></i>${t("LIVE FEED")}</span></div>${eventList([...state.events].reverse())}</section>`; }
+type Interval = { peer:string; name:string; ip:string; start:string; last:string; rx:number; tx:number };
+
+function connectionReport(selected = ''): void {
+  const options = state.peers.map(p => `<option value="${esc(p.id)}" ${selected === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  openDialog(t('Connection report'), `
+    <p class="modal-subtitle">${t('Last 200 matching intervals · First and last observations (UTC), estimated duration and server traffic per source IP.')}</p>
+    <div class="report-filters">
+      <label>${t('Clients')}<select id="report-peer"><option value="">${t('All')}</option>${options}</select></label>
+      <label>${t('Date')} (UTC)<input id="report-day" type="date"></label>
+    </div>
+    <div id="report-results" aria-live="polite"></div>`, 'connection-report');
+  const peer = modal.querySelector<HTMLSelectElement>('#report-peer')!;
+  const day = modal.querySelector<HTMLInputElement>('#report-day')!;
+  const results = modal.querySelector<HTMLElement>('#report-results')!;
+  let sequence = 0;
+  const reload = () => void action(async () => {
+    const request = ++sequence;
+    results.textContent = '…';
+    const params = new URLSearchParams({peer:peer.value, day:day.value});
+    const rows = await api<Interval[]>('/api/connections?' + params).catch(error => {
+      if (request === sequence) results.textContent = t('Request failed');
+      throw error;
+    });
+    if (request !== sequence || !results.isConnected) return;
+    if (!rows.length) { results.textContent = t('No history samples yet'); return; }
+    const rx = rows.reduce((sum,row) => sum + row.rx, 0);
+    const tx = rows.reduce((sum,row) => sum + row.tx, 0);
+    results.innerHTML = `<p class="traffic-totals">${t('Received / sent')} · ${bytes(rx)} / ${bytes(tx)}</p>` +
+      rows.map(row => {
+        const seconds = Math.max(0, Math.round((Date.parse(row.last)-Date.parse(row.start))/1000));
+        const elapsed = seconds < 60 ? t('{count} seconds',{count:seconds}) : t('{count} minutes',{count:Math.floor(seconds/60)});
+        return `<article><div><strong>${esc(row.name)}</strong> <bdi class="mono">${esc(row.ip || '—')}</bdi></div>
+          <div><bdi dir="ltr">${esc(row.start.slice(0,19).replace('T',' '))} – ${esc(row.last.slice(11,19))}</bdi> · ≈ ${elapsed}</div>
+          <div>↓ ${bytes(row.rx)} · ↑ ${bytes(row.tx)}</div></article>`;
+      }).join('');
+  });
+  peer.onchange = day.onchange = reload;
+  reload();
+}
+
+function bindStandardLogging(): void {
+  const form = document.querySelector<HTMLFormElement>('#storage-form');
+  if (!form) return;
+  const standard = form.querySelector<HTMLInputElement>('[name=standardEnabled]')!;
+  const included = form.querySelectorAll<HTMLInputElement>('[name=historyEnabled],[name=auditEnabled]');
+  const sync = () => included.forEach(input => {
+    if (standard.checked) {
+      input.dataset.previous = String(input.checked);
+      input.checked = true;
+    } else if (input.disabled) {
+      input.checked = input.dataset.previous === 'true';
+    }
+    input.disabled = standard.checked;
+  });
+  standard.onchange = sync;
+  sync();
+}
+
+function activityPage(): string { return `${pageHead(t("OBSERVABILITY"), t("Activity"), t("Client actions, administrator logins, and system events."), `${state.settings.standardEnabled ? toolButton("connection-report",t("Connection report")) : ""}<button class="btn secondary" data-action="export-events">${icon('down')}${t("Export activity")}</button>`)}<section class="panel"><div class="panel-head"><h2>${t("Administrative events")} <span class="count-chip">${state.events.length}</span></h2><span class="badge subtle"><i class="live-dot"></i>${t("LIVE FEED")}</span></div>${eventList([...state.events].reverse())}</section>`; }
 function toggle(name: string, checked: boolean, label: string, text: string, tag = ''): string { return `<label class="toggle-row"><div class="toggle-description"><strong>${label}${tag ? `<span class="mini-label">${tag}</span>` : ''}</strong><p>${text}</p></div><span class="switch"><input type="checkbox" name="${name}" ${checked ? 'checked' : ''}/><span class="switch-track"></span></span></label>`; }
 function storagePage(): string {
   const cfg = state.settings, r = state.resources;
-  return `${pageHead(t("RESOURCE MANAGEMENT"), t("Storage & monitoring"), t("More visibility when you need it. You set the limits."))}<div class="settings-layout"><form id="storage-form" class="settings-primary"><section class="panel"><div class="panel-head"><div><h2>${t("Monitoring preferences")}</h2><p>${t("Choose what to store for network traffic and events.")}</p></div><span class="badge green">${icon('leaf')}${t("LIGHTWEIGHT DEFAULTS")}</span></div><div class="toggle-rows"><div class="always-on"><div><strong>${t("Live monitoring")}</strong><p>${t("Recent samples stay in RAM. No persistent traffic data is written.")}</p></div><span class="badge green"><i></i>${t("Always on")}</span></div>${toggle('historyEnabled', cfg.historyEnabled, t("Traffic history"), t("Record traffic totals and client counters at intervals."), t("OPTIONAL"))}${toggle('auditEnabled', cfg.auditEnabled, t("Administrative history"), t("Store client actions, login attempts, and setting changes on disk."))}${toggle('metricsEnabled', cfg.metricsEnabled, t("Prometheus metrics"), t("Enable token-protected /metrics. No separate monitoring service is installed."))}</div></section><section class="panel"><div class="panel-head"><div><h2>${t("Retention limits")}</h2><p>${t("This budget applies when persistent recording is enabled.")}</p></div>${icon('storage')}</div><div class="form-grid storage-fields"><label>${t("Retention period")}<div class="input-unit"><input name="retentionDays" type="number" min="1" max="30" required value="${cfg.retentionDays}"/><span>${t("days")}</span></div><small>${t("1–30 days; older records are removed.")}</small></label><label>${t("Total history budget")}<div class="input-unit"><input name="budgetMB" type="number" min="16" max="512" required value="${cfg.budgetMB}"/><span>MB</span></div><small>${t("Includes the history database and transaction journal.")}</small></label><label>${t("Sampling interval")}<select name="sampleSeconds">${[30, 60, 120, 300, 600, 3600].map(n => `<option value="${n}" ${cfg.sampleSeconds === n ? 'selected' : ''}>${n < 60 ? t('{count} seconds', {count: n}) : t('{count} minutes', {count: n / 60})}</option>`).join('')}</select><small>${t("Less frequent sampling means fewer disk writes.")}</small></label></div><div class="policy-note">${icon('shield')}${t("History recording pauses below 64 MB free space. Existing VPN connections continue.")}</div></section><div class="form-actions"><span>${t("Changes take effect when saved.")}</span><button class="btn primary" type="submit">${icon('check')}${t("Save preferences")}</button></div></form><aside class="settings-secondary"><section class="budget-card"><span class="eyebrow">${t("STORAGE SUMMARY")}</span><h2>${bytes(r.telemetryBytes)}<span>/ ${cfg.budgetMB} MB</span></h2><progress value="${r.telemetryBytes}" max="${cfg.budgetMB * 1024 ** 2}"></progress><div class="budget-status"><i class="tiny-dot ${state.historyPaused ? 'amber-dot' : 'green-dot'}"></i>${state.historyPaused ? t("Recording paused") : cfg.historyEnabled || cfg.auditEnabled ? t("Selected recording enabled") : t("Persistent recording off")}</div><dl><div><dt>${t("Configuration data")}</dt><dd>${bytes(r.controlBytes)}</dd></div><div><dt>${t("History + journal files")}</dt><dd>${bytes(r.telemetryBytes)}</dd></div><div><dt>${t("Free disk space")}</dt><dd>${state.mode === 'demo' ? '—' : bytes(r.diskFree)}</dd></div></dl><p>${t("Configuration is separate from history. Disabling recording keeps existing records until expiry or cleanup.")}</p></section><section class="panel cleanup-card"><h3>${t("Clear history")}</h3><p>${t("Removes traffic and persistent event records. Clients and server settings are kept.")}</p><button class="btn danger-outline full" type="button" data-action="clear-history">${icon('trash')}${t("Clear persistent history")}</button></section></aside></div>`;
+  return `${pageHead(t("RESOURCE MANAGEMENT"), t("Storage & monitoring"), t("More visibility when you need it. You set the limits."))}<div class="settings-layout"><form id="storage-form" class="settings-primary"><section class="panel"><div class="panel-head"><div><h2>${t("Monitoring preferences")}</h2><p>${t("Choose what to store for network traffic and events.")}</p></div><span class="badge green">${icon('leaf')}${t("LIGHTWEIGHT DEFAULTS")}</span></div><div class="toggle-rows"><div class="always-on"><div><strong>${t("Live monitoring")}</strong><p>${t("Recent samples stay in RAM. No persistent traffic data is written.")}</p></div><span class="badge green"><i></i>${t("Always on")}</span></div>${toggle('standardEnabled', cfg.standardEnabled, t("Standard logging"), t("Save source IP changes and estimated connection times with traffic and admin history."))}${toggle('historyEnabled', cfg.historyEnabled, t("Traffic history"), t("Record traffic totals and client counters at intervals."), t("OPTIONAL"))}${toggle('auditEnabled', cfg.auditEnabled, t("Administrative history"), t("Store client actions, login attempts, and setting changes on disk."))}${toggle('metricsEnabled', cfg.metricsEnabled, t("Prometheus metrics"), t("Enable token-protected /metrics. No separate monitoring service is installed."))}</div></section><section class="panel"><div class="panel-head"><div><h2>${t("Retention limits")}</h2><p>${t("This budget applies when persistent recording is enabled.")}</p></div>${icon('storage')}</div><div class="form-grid storage-fields"><label>${t("Retention period")}<div class="input-unit"><input name="retentionDays" type="number" min="1" max="30" required value="${cfg.retentionDays}"/><span>${t("days")}</span></div><small>${t("1–30 days; older records are removed.")}</small></label><label>${t("Total history budget")}<div class="input-unit"><input name="budgetMB" type="number" min="16" max="512" required value="${cfg.budgetMB}"/><span>MB</span></div><small>${t("Includes the history database and transaction journal.")}</small></label><label>${t("Sampling interval")}<select name="sampleSeconds">${[30, 60, 120, 300, 600, 3600].map(n => `<option value="${n}" ${cfg.sampleSeconds === n ? 'selected' : ''}>${n < 60 ? t('{count} seconds', {count: n}) : t('{count} minutes', {count: n / 60})}</option>`).join('')}</select><small>${t("Less frequent sampling means fewer disk writes.")}</small></label></div><div class="policy-note">${icon('shield')}${t("History recording pauses below 64 MB free space. Existing VPN connections continue.")}</div></section><div class="form-actions"><span>${t("Changes take effect when saved.")}</span><button class="btn primary" type="submit">${icon('check')}${t("Save preferences")}</button></div></form><aside class="settings-secondary"><section class="budget-card"><span class="eyebrow">${t("STORAGE SUMMARY")}</span><h2>${bytes(r.telemetryBytes)}<span>/ ${cfg.budgetMB} MB</span></h2><progress value="${r.telemetryBytes}" max="${cfg.budgetMB * 1024 ** 2}"></progress><div class="budget-status"><i class="tiny-dot ${state.historyPaused ? 'amber-dot' : 'green-dot'}"></i>${state.historyPaused ? t("Recording paused") : cfg.historyEnabled || cfg.auditEnabled ? t("Selected recording enabled") : t("Persistent recording off")}</div><dl><div><dt>${t("Configuration data")}</dt><dd>${bytes(r.controlBytes)}</dd></div><div><dt>${t("History + journal files")}</dt><dd>${bytes(r.telemetryBytes)}</dd></div><div><dt>${t("Free disk space")}</dt><dd>${state.mode === 'demo' ? '—' : bytes(r.diskFree)}</dd></div></dl><p>${t("Configuration is separate from history. Disabling recording keeps existing records until expiry or cleanup.")}</p></section><section class="panel cleanup-card"><h3>${t("Clear history")}</h3><p>${t("Removes traffic and persistent event records. Clients and server settings are kept.")}</p><button class="btn danger-outline full" type="button" data-action="clear-history">${icon('trash')}${t("Clear persistent history")}</button></section></aside></div>`;
 }
 function field(label: string, name: string, value: string | number, help = '', extra = ''): string { return `<label>${label}<input name="${name}" value="${esc(value)}" ${extra}/>${help ? `<small>${help}</small>` : ''}</label>`; }
 function panelAccessForm(): string {
@@ -294,10 +352,12 @@ function bindMain(): void {
   });
   document.querySelectorAll<HTMLButtonElement>('[data-action="import"]').forEach(el => el.addEventListener('click', importDialog));
   document.querySelector('[data-action="clear-history"]')?.addEventListener('click', () => confirmDialog(t("Clear persistent history?"), t("Traffic and persistent administrative records will be deleted. Clients and settings are kept."), t("Clear history"), async () => { await api('/api/history', 'DELETE'); closeDialog(); await refresh(true); navigate('storage'); toast(t("Persistent history cleared")); }));
+  bindStandardLogging();
+  clickTool('connection-report', () => connectionReport());
   document.querySelector('[data-action="export-events"]')?.addEventListener('click', () => { download(new Blob([JSON.stringify(state.events, null, 2)], { type: 'application/json' }), `wgs-activity-${new Date().toISOString().slice(0, 10)}.json`); toast(t("Visible activity exported")); });
   document.querySelector('[data-action="copy-key"]')?.addEventListener('click', () => action(async () => { await navigator.clipboard.writeText(state.server.publicKey); toast(t("Public key copied")); }));
   document.querySelector('[data-action="logout"]')?.addEventListener('click', () => action(async () => { await api('/api/logout', 'POST'); clearInterval(poll); session.authenticated = false; renderAuth(); }));
-  document.querySelector<HTMLFormElement>('#storage-form')?.addEventListener('submit', event => { event.preventDefault(); const form = event.currentTarget as HTMLFormElement; void submitForm(form, async () => { const f = new FormData(form); await api('/api/settings', 'PUT', { historyEnabled: f.has('historyEnabled'), auditEnabled: f.has('auditEnabled'), metricsEnabled: f.has('metricsEnabled'), retentionDays: Number(f.get('retentionDays')), budgetMB: Number(f.get('budgetMB')), sampleSeconds: Number(f.get('sampleSeconds')) }); await refresh(true); renderMain(); toast(t("Monitoring preferences saved")); }); });
+  document.querySelector<HTMLFormElement>('#storage-form')?.addEventListener('submit', event => { event.preventDefault(); const form = event.currentTarget as HTMLFormElement; void submitForm(form, async () => { const f = new FormData(form); await api('/api/settings', 'PUT', { standardEnabled: f.has('standardEnabled'), historyEnabled: f.has('standardEnabled') || f.has('historyEnabled'), auditEnabled: f.has('standardEnabled') || f.has('auditEnabled'), metricsEnabled: f.has('metricsEnabled'), retentionDays: Number(f.get('retentionDays')), budgetMB: Number(f.get('budgetMB')), sampleSeconds: Number(f.get('sampleSeconds')) }); await refresh(true); renderMain(); toast(t("Monitoring preferences saved")); }); });
   document.querySelector('#use-server-dns')?.addEventListener('click', () => action(async () => {
     const defaults = await api<{ dns: string }>('/api/network-defaults');
     if (!defaults.dns) throw new Error(t("Server DNS could not be detected. Enter DNS addresses manually."));
@@ -808,8 +868,10 @@ function bindPeerTools(p: Peer): void {
         '<div class="tool-row">' +
         toolButton('edit-peer', t('Edit client')) +
         toolButton('rotate', t('Rotate keys')) +
+        (state.settings.standardEnabled ? toolButton('peer-report', t('Connection report')) : '') +
         '</div>',
     );
+  clickTool('peer-report', () => connectionReport(p.id));
   clickTool('rotate', () =>
     confirmDialog(
       t('Rotate keys'),

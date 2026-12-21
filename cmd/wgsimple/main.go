@@ -17,7 +17,7 @@ import (
 	"wireguard-simple/internal/web"
 )
 
-var version = "0.5.0-dev"
+var version = "0.6.0-dev"
 
 func run() error {
 	mode := flag.String("mode", "live", "demo (no network changes) or live (Linux only)")

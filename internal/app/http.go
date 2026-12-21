@@ -118,6 +118,7 @@ func (s *HTTPServer) Handler() http.Handler {
 	mux.HandleFunc("GET /api/panel-access", s.authorized(s.panelAccess))
 	mux.HandleFunc("PUT /api/panel-access", s.authorized(s.updatePanelAccess))
 	mux.HandleFunc("DELETE /api/history", s.authorized(s.clearHistory))
+	mux.HandleFunc("GET /api/connections", s.authorized(s.connections))
 	mux.HandleFunc("GET /api/history", s.authorized(s.history))
 	mux.HandleFunc("POST /api/password", s.authorized(s.password))
 	mux.HandleFunc("POST /api/metrics-token", s.authorized(s.metricsToken))
@@ -433,6 +434,10 @@ func (s *HTTPServer) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &cfg) {
 		return
 	}
+	if cfg.StandardEnabled {
+		cfg.HistoryEnabled = true
+		cfg.AuditEnabled = true
+	}
 	if err := cfg.Validate(); err != nil {
 		apiError(w, 400, err.Error())
 		return
@@ -457,6 +462,7 @@ func (s *HTTPServer) clearHistory(w http.ResponseWriter, r *http.Request) {
 	s.service.changeMu.Lock()
 	err := s.store.ClearTelemetry()
 	if err == nil {
+		s.service.observed = nil
 		var peers []Peer
 		var server Server
 		server, err = s.store.Server()

@@ -422,5 +422,10 @@
   "Connection settings": "连接设置",
   "Closes after 60 seconds": "60 秒后关闭",
   "Review matching clients before import": "导入前检查匹配的客户端",
-  "Keep matching keys and access limits": "保留匹配的密钥和访问限制"
+  "Keep matching keys and access limits": "保留匹配的密钥和访问限制",
+  "Standard logging": "标准记录",
+  "Save source IP changes and estimated connection times with traffic and admin history.": "记录来源 IP 变化、估计连接时间、流量和管理历史。",
+  "Connection report": "连接报告",
+  "Last 200 matching intervals · First and last observations (UTC), estimated duration and server traffic per source IP.": "最近 200 条匹配记录 · 每个来源 IP 的首次和末次观测时间（UTC）、估计时长和服务器流量。",
+  "Date": "日期"
 }

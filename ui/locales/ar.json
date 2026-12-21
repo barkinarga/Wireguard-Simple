@@ -422,5 +422,10 @@
   "Connection settings": "إعدادات الاتصال",
   "Closes after 60 seconds": "يغلق بعد 60 ثانية",
   "Review matching clients before import": "راجع الأجهزة المطابقة قبل الاستيراد",
-  "Keep matching keys and access limits": "حفظ المفاتيح المطابقة وحدود الوصول"
+  "Keep matching keys and access limits": "حفظ المفاتيح المطابقة وحدود الوصول",
+  "Standard logging": "التسجيل القياسي",
+  "Save source IP changes and estimated connection times with traffic and admin history.": "حفظ تغييرات عنوان IP المصدر وأوقات الاتصال التقريبية مع سجل الحركة والإدارة.",
+  "Connection report": "تقرير الاتصالات",
+  "Last 200 matching intervals · First and last observations (UTC), estimated duration and server traffic per source IP.": "آخر 200 نتيجة · أول وآخر رصد (UTC) والمدة التقريبية وحركة الخادم لكل عنوان IP مصدر.",
+  "Date": "التاريخ"
 }

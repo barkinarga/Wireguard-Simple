@@ -1,10 +1,8 @@
-# WireGuard Simple v0.5.0
+# WireGuard Simple v0.6.0
 
-- Verify control database backups before replacement. Recover the monitor after transient read failures and apply expirations together.
-- Compare imports with the running interface, retain known keys and expiry dates, and preserve server-side keepalives.
-- Add optional authenticator codes, idle timeouts, session revocation, temporary lockout protection and encrypted VPN archives.
-- Edit clients and groups, rotate device keys, manage selected clients and optionally enforce monthly quotas.
-- Add current UTC usage totals, connection diagnostics, security notices, a manual update check and system, light and dark themes.
-- Support local-only fresh installs, check configured panel ports, sign future release installers and schedule dependency audits.
+- Optional Standard logging combines traffic and administrative history with source IP changes and estimated client activity intervals.
+- Open the connection report from Activity or a client. Filter the latest 200 matches by client and UTC date, with received and sent traffic measured at the server.
+- Existing installations keep their settings. Source IP recording stays off until enabled in Storage & monitoring. The report uses the existing history retention, disk limits and clear-history control.
+- Activity is inferred from handshakes. Times and transfer amounts are estimates. No browsing destinations or packet contents are recorded.
 
-Review [installation, recovery and upgrade details](https://github.com/barkinarga/Wireguard-Simple/blob/readme/INSTALL.md) before changing access rules or restoring an archive. A fresh installation continues to allow public panel access by default. Use `--local-panel` for loopback only.
+[Installation and upgrade guide](https://github.com/barkinarga/Wireguard-Simple/blob/v0.6.0/INSTALL.md)

@@ -422,5 +422,10 @@
   "Connection settings": "Настройки подключения",
   "Closes after 60 seconds": "Закроется через 60 секунд",
   "Review matching clients before import": "Проверьте совпадения до импорта",
-  "Keep matching keys and access limits": "Сохранить совпавшие ключи и ограничения"
+  "Keep matching keys and access limits": "Сохранить совпавшие ключи и ограничения",
+  "Standard logging": "Стандартный журнал",
+  "Save source IP changes and estimated connection times with traffic and admin history.": "Сохранять смены исходного IP и примерное время подключений вместе с трафиком и действиями администратора.",
+  "Connection report": "Отчёт о подключениях",
+  "Last 200 matching intervals · First and last observations (UTC), estimated duration and server traffic per source IP.": "Последние 200 записей · Первое и последнее наблюдение (UTC), примерная длительность и трафик сервера по исходному IP.",
+  "Date": "Дата"
 }

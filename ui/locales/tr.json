@@ -422,5 +422,10 @@
   "Connection settings": "Bağlantı ayarları",
   "Closes after 60 seconds": "60 saniye sonra kapanır",
   "Review matching clients before import": "İçe aktarmadan önce eşleşen cihazları inceleyin",
-  "Keep matching keys and access limits": "Eşleşen anahtarları ve erişim sınırlarını koru"
+  "Keep matching keys and access limits": "Eşleşen anahtarları ve erişim sınırlarını koru",
+  "Standard logging": "Standart kayıt",
+  "Save source IP changes and estimated connection times with traffic and admin history.": "Trafik ve yönetim geçmişiyle birlikte kaynak IP değişimlerini ve tahmini bağlantı saatlerini kaydet.",
+  "Connection report": "Bağlantı raporu",
+  "Last 200 matching intervals · First and last observations (UTC), estimated duration and server traffic per source IP.": "Son 200 eşleşme · Kaynak IP başına ilk ve son gözlem (UTC), tahmini süre ve sunucu trafiği.",
+  "Date": "Tarih"
 }

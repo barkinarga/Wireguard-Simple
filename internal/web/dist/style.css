@@ -77,3 +77,10 @@ html.night {
 .night :is(th,td) { border-color:var(--line); }
 .night th { background:#223c34; color:var(--muted); }
 .night .auth-story :is(h1,p,small) {color:#f2fffa}
+
+dialog.connection-report { width: min(600px, calc(100% - 24px)); }
+.report-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); gap: 12px; margin-block: 18px; }
+.report-filters :is(input,select,label) { min-width: 0; width: 100%; }
+#report-results article { border-top: 1px solid var(--line); padding-block: 12px; overflow-wrap: anywhere; line-height: 1.7; }
+#report-results .mono { margin-inline-start: 6px; }
+.toggle-row:has(input:disabled) .switch { opacity: .55; cursor: default; }

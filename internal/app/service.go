@@ -15,6 +15,7 @@ import (
 )
 
 type Service struct {
+	observed                        map[string]observation
 	store                           *Store
 	engine                          Engine
 	mode, version                   string
@@ -267,6 +268,9 @@ func (s *Service) Collect(ctx context.Context) {
 			s.setHistoryError("")
 		}
 		s.lastPersist = now
+	}
+	if err := s.observe(cfg, now, views); err != nil {
+		s.setHistoryError("History budget reached or disk write failed")
 	}
 	if now.Sub(s.lastCleanup) > 10*time.Minute {
 		if err = s.store.ReconfigureTelemetry(cfg); err != nil {
