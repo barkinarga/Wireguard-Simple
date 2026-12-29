@@ -8,6 +8,7 @@
     "check": "tsc --noEmit",
     "dev": "node scripts/dev.mjs",
     "package:linux": "node scripts/package-linux.mjs",
+    "test:live-data": "node --test tests/live-data.test.mjs",
     "test:package": "node --test tests/package-linux.test.mjs",
     "test:client-address": "node --test tests/client-address.test.mjs",
     "test:i18n": "node --test tests/i18n.test.mjs",

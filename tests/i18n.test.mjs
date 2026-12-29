@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 
-const bundled = await build({ entryPoints: ['ui/i18n.ts'], bundle: true, write: false, platform: 'node', format: 'esm' });
+const bundled = await build({ stdin: { contents: "export * from './ui/i18n'; export * from './ui/format';", resolveDir: '.' }, bundle: true, write: false, platform: 'node', format: 'esm' });
 const i18n = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].contents).toString('base64'));
 const en = JSON.parse(fs.readFileSync('ui/locales/en.json', 'utf8'));
 const placeholders = value => [...value.matchAll(/\{([a-zA-Z]+)\}/g)].map(m => m[1]).sort();
@@ -21,6 +21,24 @@ test('all ten languages have every message and preserve interpolation fields', (
       assert.doesNotMatch(value, /[<>]/, `${code}: translations are text, not markup`);
     }
   }
+});
+
+const sources = (dir, extension) => fs.readdirSync(dir, { recursive: true, encoding: 'utf8' })
+  .filter(name => name.endsWith(extension) && !name.endsWith('_test.go')).map(name => fs.readFileSync(`${dir}/${name}`, 'utf8')).join('\n');
+
+test('every message is used by the interface or the server', () => {
+  const ui = sources('ui', '.ts'), server = sources('internal/app', '.go');
+  const aliases = new Set(Object.values(JSON.parse(fs.readFileSync('ui/locales/server-messages.json', 'utf8'))));
+  const quoted = key => [`'${key.replaceAll("'", "\\'")}'`, `"${key}"`, '`' + key + '`'];
+  const unused = Object.keys(en).filter(key => !quoted(key).some(q => ui.includes(q)) && !server.includes(`"${key.replace('{value}', '')}"`) && !aliases.has(key));
+  assert.deepEqual(unused, []);
+});
+
+test('every administrative event is translated', () => {
+  const server = sources('internal/app', '.go');
+  const details = [...server.matchAll(/\.Event(?:From)?\((?:[^,"]+, )?"(?:info|warning|error)", "[a-z.]+", "([^"]+)"( ?\+)?/g)].map(m => m[2] ? m[1] + '{value}' : m[1]);
+  assert.ok(details.length > 15, `found ${details.length} events`);
+  assert.deepEqual([...new Set(details)].filter(detail => !Object.hasOwn(en, detail)), []);
 });
 
 test('fresh, unsupported and unavailable preferences all default to English', () => {
@@ -65,12 +83,21 @@ test('interpolation preserves names literally and formats numeric values per loc
   assert.equal(i18n.t('{count} samples · RAM buffer', { count: 1234 }), '1,234 samples · RAM buffer');
 });
 
+test('amounts keep the number before the unit in right-to-left text', () => {
+  i18n.setLanguage('en', false);
+  assert.deepEqual([i18n.bytes(1536), i18n.rate(1e6)], ['1.5 KB', '8 Mbps']);
+  i18n.setLanguage('ar', false);
+  // The invisible mark makes the browser lay out number and unit from left to right.
+  for (const text of [i18n.bytes(1536), i18n.bytes(0), i18n.rate(1e6), i18n.rate(10)]) assert.match(text, /^\u200e[\d.,]+ [A-Za-z]+$/);
+});
+
 test('new and legacy server events localize while preserving client names', () => {
   i18n.setLanguage('es', false);
   assert.equal(i18n.serverMessage('Invalid setup token'), 'Token de configuración no válido');
   assert.equal(i18n.serverMessage('kurulum anahtarı geçersiz'), 'Token de configuración no válido');
   assert.equal(i18n.serverMessage('İstemci eklendi: Test <device>'), 'Cliente añadido: Test <device>');
   assert.equal(i18n.serverMessage('Client added: Test <device>'), 'Cliente añadido: Test <device>');
+  assert.match(i18n.serverMessage('Client deleted: Laptop, Phone +3'), /^(?!Client deleted).*: Laptop, Phone \+3$/);
   i18n.setLanguage('en', false);
   assert.equal(i18n.serverMessage('WireGuard yanıtı boyut sınırını aşıyor'), 'WireGuard response exceeds the size limit');
   assert.equal(i18n.serverMessage('wg: operating system diagnostic'), 'wg: operating system diagnostic');

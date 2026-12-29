@@ -1,0 +1,82 @@
+export type Settings = {
+  standardEnabled: boolean;
+  historyEnabled: boolean;
+  auditEnabled: boolean;
+  metricsEnabled: boolean;
+  retentionDays: number;
+  budgetMB: number;
+  sampleSeconds: number;
+};
+export type Server = {
+  name: string;
+  interface: string;
+  address: string;
+  endpoint: string;
+  port: number;
+  dns: string;
+  allowedIPs: string;
+  mtu: number;
+  publicKey: string;
+};
+export type PeerOptions = {
+  endpoint?: string;
+  allowedIPs?: string;
+  dns?: string;
+  port?: number;
+  mtu?: number;
+  persistentKeepalive?: number;
+};
+export type Peer = {
+  id: string;
+  name: string;
+  group: string;
+  address: string;
+  publicKey: string;
+  enabled: boolean;
+  status: 'active' | 'idle' | 'disabled';
+  quota: number;
+  quotaPaused: boolean;
+  usage: { daily: number; weekly: number; monthly: number };
+  options?: PeerOptions;
+  hasConfig: boolean;
+  createdAt: string;
+  expiresAt: string | null;
+  endpoint: string;
+  lastHandshake: string | null;
+  rxBytes: number;
+  txBytes: number;
+  rxRate: number;
+  txRate: number;
+};
+export type Point = { time: string; rx: number; tx: number; active: number };
+export type PanelEvent = { id: string; time: string; level: 'info' | 'warning' | 'error'; action: string; detail: string; source?: string };
+export type Resources = {
+  appMemory: number;
+  hostMemoryTotal: number;
+  hostMemoryUsed: number;
+  hostCPU: number;
+  diskFree: number;
+  diskTotal: number;
+  controlBytes: number;
+  telemetryBytes: number;
+};
+export type Snapshot = {
+  cursor: string;
+  mode: 'demo' | 'live';
+  version: string;
+  startedAt: string;
+  updatedAt: string;
+  server: Server;
+  settings: Settings;
+  peers: Peer[];
+  points: Point[];
+  events: PanelEvent[];
+  resources: Resources;
+  warnings: string[];
+  interfaceUp: boolean;
+  historyPaused: boolean;
+};
+// An update holds only the changed clients and the new samples and events.
+export type SnapshotUpdate = Snapshot & { delta?: boolean; order?: string[] };
+export type Session = { authenticated: boolean; setupRequired: boolean; mfa?: boolean; mode: string; user: string; csrf: string };
+export type View = 'overview' | 'peers' | 'activity' | 'storage' | 'settings';
