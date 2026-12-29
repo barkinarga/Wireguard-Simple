@@ -20,7 +20,7 @@ gh() {
 }
 curl() {
   printf '%s\n' "$*" >> "$CASE_DIR/requests"
-  local output= arg url=${!#} previous=
+  local output='' arg url=${!#} previous=''
   for arg in "$@"; do
     if [[ $previous == --output ]]; then output=$arg; fi
     previous=$arg

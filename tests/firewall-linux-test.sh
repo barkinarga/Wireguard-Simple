@@ -35,7 +35,7 @@ else
   mkdir -p /run/dbus
   dbus-daemon --system --fork
   firewalld --nofork --nopid > /test/firewalld.log 2>&1 &
-  for attempt in {1..50}; do if firewall-cmd --state >/dev/null 2>&1; then break; fi; sleep .2; done
+  for _ in {1..50}; do if firewall-cmd --state >/dev/null 2>&1; then break; fi; sleep .2; done
   firewall-cmd --state
   firewall-cmd --add-port=22/tcp
   firewall-cmd --permanent --add-port=22/tcp
@@ -105,7 +105,7 @@ ip netns exec client ping -c 3 -W 3 203.0.113.9
 "$binary" --data-dir /test/state --config-dir /test/wireguard --listen 0.0.0.0:8787 > /test/panel.log 2>&1 &
 panel_pid=$!
 trap 'kill "$panel_pid" 2>/dev/null || true' EXIT
-for attempt in {1..30}; do
+for _ in {1..30}; do
   if ip netns exec client curl --noproxy '*' -kfsS --max-time 1 https://198.18.0.2:8787/healthz > /test/health.json 2>/dev/null; then break; fi
   sleep .2
 done
@@ -133,7 +133,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
 PY
 private_pid=$!
 trap 'kill "$panel_pid" "$private_pid" 2>/dev/null || true' EXIT
-for attempt in {1..50}; do
+for _ in {1..50}; do
   if curl --noproxy '*' -fsS --max-time 1 http://127.0.0.1:18787/ >/dev/null 2>&1; then break; fi
   kill -0 "$private_pid" 2>/dev/null || { cat /test/private-service.log; exit 1; }
   sleep .2
@@ -152,7 +152,7 @@ Path('/test/state/panel-access.json').write_text(json.dumps(dict(mode=sys.argv[1
 PY
   "$binary" --data-dir /test/state --config-dir /test/wireguard --listen 0.0.0.0:8787 > /test/panel.log 2>&1 &
   panel_pid=$!
-  for attempt in {1..30}; do
+  for _ in {1..30}; do
     if curl --noproxy '*' -kfsS --max-time 1 https://127.0.0.1:8787/healthz >/dev/null 2>&1; then break; fi
     sleep .2
   done

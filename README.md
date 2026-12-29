@@ -56,7 +56,7 @@ Full steps, upgrades, offline file transfer, and troubleshooting: **[Installatio
 
 ![Desktop overview showing client status, traffic, and server health](docs/screenshots/overview.png)
 
-*V2 desktop preview. All displayed clients, addresses, traffic, and server details are synthetic sample data. These screenshots are not performance benchmarks.*
+*Desktop preview. All displayed clients, addresses, traffic, and server details are synthetic sample data. These screenshots are not performance benchmarks.*
 
 <details>
 <summary>Mobile preview</summary>
@@ -66,7 +66,7 @@ Full steps, upgrades, offline file transfer, and troubleshooting: **[Installatio
 
 ## Interface
 
-V2 is the default interface, with a responsive green design and sidebar navigation for client management, live monitoring, history, and settings. The original visual design remains available at `/?design=v1`.
+A responsive interface with sidebar navigation for client management, live monitoring, history, and settings. It follows the light or dark theme of your system unless you choose one in **Settings**. On phones, each client is shown as a card. [How the interface is built](docs/interface.md).
 
 The executable defaults to live Linux operation.
 
@@ -82,8 +82,8 @@ Repository documentation is maintained in **English**. [Translation maintenance]
 
 | Area | Features |
 | --- | --- |
-| Manage clients | Create clients with the next available IPv4 address or choose an unused address in the VPN subnet. Generate keys, download configurations, and display locally generated QR codes. Pause, resume, delete, or set an expiry date. |
-| Observe the server | View traffic rates, recent handshakes, client counters, system health, and application memory from one dashboard. |
+| Manage clients | Create clients with the next available IPv4 address or choose an unused address in the VPN subnet. Generate keys, download configurations, and display locally generated QR codes. Set a group, a monthly quota or an expiry date. Sort, filter and page the list, and pause, resume or delete several clients at once. |
+| Observe the server | View traffic rates, recent handshakes, client counters, system health, and application memory from one dashboard. View traffic history for the last hour up to 30 days. |
 | Configure WireGuard | Detect the server endpoint and host DNS defaults, or configure them manually. Expand Advanced settings when creating a client for per-client address, DNS, routing, endpoint, MTU, keepalive, listen port, FwMark and keys. Server imports reject executable hooks. |
 | Choose persistence | Enable traffic history and administrative event history separately, with retention and storage limits. Clear history without deleting client settings. |
 | Export metrics | Optionally enable Prometheus with a separate, read-only access token. |
@@ -129,7 +129,7 @@ Each row contains the client ID and name, observed source IP (no port), first an
 
 History settings allow 16–512 MB, 1–30 days, and 30–3600-second sampling. The storage budget can cause older records to expire before the retention period. Recording pauses below 64 MB of free disk space; recording errors do not stop WireGuard traffic.
 
-`control.db` stores configuration and client keys. A separate `telemetry.db` is created only when persistent recording is needed. Turning recording off retains existing history until cleanup or explicit deletion. Operating system logs and administrator backups are outside this history budget. The supplied systemd unit does not persist the application's stdout/stderr.
+`control.db` stores configuration and client keys. A separate `telemetry.db` is created only when persistent recording is needed. Turning recording off retains existing history until cleanup or explicit deletion. Operating system logs and administrator backups are outside this history budget. The supplied systemd unit writes startup errors, warnings and sign-ins with their source IP to the system journal.
 
 Release binaries are approximately **12 MB per architecture**; system packages are additional. The memory card reports Go runtime memory, not process RSS. Small-server resource consumption has not yet been benchmarked.
 
@@ -161,24 +161,29 @@ The script installs frontend dependencies, checks and builds the interface, runs
 npm run check
 npm run test:i18n
 npm run test:client-address
+npm run test:live-data
+npm run test:ui
 go test ./... -count=1
 go vet ./...
 ```
 
-Linux CI also runs Go tests with the race detector, isolated installer scenarios, and package-integrity tests. Mock installer tests cover package/service behavior and rollback. Separate platform containers exercise real dependency installation and package extraction; disposable privileged firewall containers test UFW on Ubuntu 22.04/24.04 and firewalld on Fedora 43 with actual WireGuard handshakes, VPN traffic, HTTPS panel access, access policies, and firewall reload persistence. These checks do not establish full host-reboot or cloud-provider compatibility. See [platform validation details](docs/platforms.md).
+`npm run test:ui` needs Chrome, or a Chromium binary in `WGS_BROWSER`.
+
+Linux CI also runs Go tests with the race detector, static analysis of Go and shell code, isolated installer scenarios, and package-integrity tests. Mock installer tests cover package/service behavior and rollback. Separate platform containers exercise real dependency installation and package extraction; disposable privileged firewall containers test UFW on Ubuntu 22.04/24.04 and firewalld on Fedora 43 with actual WireGuard handshakes, VPN traffic, HTTPS panel access, access policies, and firewall reload persistence. These checks do not establish full host-reboot or cloud-provider compatibility. See [platform validation details](docs/platforms.md).
 
 On standard GitHub-hosted Ubuntu AMD64 and ARM64 machines, the installer lifecycle checks use the exact candidate package with real systemd services and an isolated VPN network. They cover fresh installation, HTTPS administrator setup, client configuration/QR export, WireGuard traffic, upgrade from an older published stable release, and recovery after an injected startup failure. Account data, client keys, settings and the panel TLS identity must survive the upgrade and rollback. The same package is published only after all required checks pass. Documentation-only changes skip heavy tests; project, installer and release versions are checked for consistency. These tests do not cover a full machine reboot, SELinux enforcement or long-term resource use.
 
 ## Current scope and limits
 
 - One WireGuard interface per application/data directory; automatic address allocation is IPv4. Multi-server management and comprehensive IPv6 support are not implemented.
+- New servers route IPv4 only (`0.0.0.0/0`), so a device with IPv6 can reach the Internet outside the VPN. **Settings** shows this and can add `::/0`, which stops IPv6 on the device while the VPN is on. Linux clients with IPv6 disabled may reject that route.
 - Activity is inferred from recent handshakes. WireGuard does not provide exact login/logout events or browsing history. There is no packet capture or visited-site logging.
-- Counters can reset when an interface is recreated. History is operational monitoring, not a billing meter; the chart shows up to 360 stored samples.
+- Counters can reset when an interface is recreated. History is operational monitoring, not a billing meter; the chart averages the chosen period to at most 360 points.
 - Fresh startup directly configures the interface with `ip` and `wg`, preserving service restrictions on systems with confined `wg-quick` helpers. For routed client subnets outside the server VPN network, start the interface externally and import its running configuration.
 - Imported server files do not contain client private keys, so imported clients cannot receive regenerated configurations or QR codes from those files alone.
 - Live interface address/MTU changes require maintenance. Existing executable configuration hooks are not automatically managed.
 - The initial Linux service runs as root with capability and filesystem restrictions. Configuration and keys are protected by file permissions, without application-level disk encryption.
-- OIDC, two-factor authentication, roles, and notification integrations are not implemented. The optional Docker configuration has not been runtime-tested.
+- OIDC, roles, and notification integrations are not implemented. The optional Docker configuration has not been runtime-tested.
 
 ## License
 

@@ -23,7 +23,7 @@ type vpnArchive struct {
 	Peers  []Peer
 }
 
-var badArchive = errors.New("Invalid VPN archive or passphrase")
+var errBadArchive = errors.New("Invalid VPN archive or passphrase")
 var safeID = regexp.MustCompile("^[A-Za-z0-9_-]{1,80}$")
 
 func backupCipher(secret string, salt []byte) (cipher.AEAD, error) {
@@ -56,36 +56,36 @@ func (a vpnArchive) encode(secret string) (string, error) {
 func readArchive(raw, secret string) (vpnArchive, error) {
 	var a vpnArchive
 	if !strings.HasPrefix(raw, archiveHeader) || len(raw) > 23<<20 || len(secret) > 1024 {
-		return a, badArchive
+		return a, errBadArchive
 	}
 	buf, err := base64.StdEncoding.DecodeString(raw[len(archiveHeader):])
 	if err != nil || len(buf) < 44 {
-		return a, badArchive
+		return a, errBadArchive
 	}
 	g, err := backupCipher(secret, buf[:16])
 	if err != nil {
-		return a, badArchive
+		return a, errBadArchive
 	}
 	data, err := g.Open(nil, buf[16:28], buf[28:], []byte(archiveHeader))
 	if err != nil || json.Unmarshal(data, &a) != nil || a.Server.Validate() != nil || len(a.Peers) > 1024 {
-		return a, badArchive
+		return a, errBadArchive
 	}
 	keys := map[string]bool{a.Server.PublicKey: true}
 	ids := map[string]bool{}
 	for i, p := range a.Peers {
 		if !safeID.MatchString(p.ID) || ids[p.ID] || !validName(p.Name) || p.Group != "" && !validName(p.Group) || !validKey(p.PublicKey) || keys[p.PublicKey] || p.PresharedKey != "" && !validKey(p.PresharedKey) || p.Keepalive < 0 || p.Keepalive > 65535 || validateCIDRs(p.Address) != nil || strings.ContainsAny(p.Address+p.PublicKey+p.PresharedKey+p.PrivateKey, "\r\n") {
-			return a, badArchive
+			return a, errBadArchive
 		}
 		if p.PrivateKey != "" {
 			pub, e := publicFromPrivate(p.PrivateKey)
 			if e != nil || pub != p.PublicKey {
-				return a, badArchive
+				return a, errBadArchive
 			}
 		}
 		if p.ClientConfig != nil {
 			opts := CreatePeerOptions{ClientConfigOptions: *p.ClientConfig}
 			if _, e := opts.validate(a.Server, nil); e != nil {
-				return a, badArchive
+				return a, errBadArchive
 			}
 		}
 		keys[p.PublicKey] = true
@@ -99,7 +99,7 @@ func readArchive(raw, secret string) (vpnArchive, error) {
 		}
 	}
 	if _, _, e := parseImport(serverConfig(a.Server, a.Peers, true), a.Server.Interface); e != nil {
-		return a, badArchive
+		return a, errBadArchive
 	}
 	return a, nil
 }
@@ -121,17 +121,16 @@ func (s *HTTPServer) backup(w http.ResponseWriter, r *http.Request) {
 		Passphrase, Archive, Password string
 		Confirm                       bool
 	}
-	if !s.auth.allowed(s.authRateKey(r)) {
+	limit := "verify|" + s.authRateKey(r)
+	if !s.auth.allowed(limit) {
 		apiError(w, 429, "Wait one minute")
 		return
 	}
-	select {
-	case s.auth.passwordSlot <- struct{}{}:
-		defer func() { <-s.auth.passwordSlot }()
-	default:
-		apiError(w, 429, "Another verification is in progress")
+	release, ok := s.passwordTurn(w)
+	if !ok {
 		return
 	}
+	defer release()
 	if !decode(w, r, &in) {
 		return
 	}
@@ -141,6 +140,7 @@ func (s *HTTPServer) backup(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 403, "Incorrect current password")
 			return
 		}
+		s.auth.reset(limit)
 	}
 	svc := s.service
 	var a vpnArchive
@@ -155,7 +155,7 @@ func (s *HTTPServer) backup(w http.ResponseWriter, r *http.Request) {
 	}
 	svc.changeMu.Lock()
 	server, e := s.store.Server()
-	peers, pe := s.store.Peers()
+	peers, pe := svc.loadPeers()
 	if e != nil || pe != nil {
 		svc.changeMu.Unlock()
 		apiError(w, 500, "Cannot read VPN state")
@@ -189,6 +189,6 @@ func (s *HTTPServer) backup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	svc.Event("warning", "backup.restore", "VPN backup restored")
-	svc.Collect(r.Context())
+	svc.Refresh(r.Context())
 	jsonResponse(w, 200, true)
 }

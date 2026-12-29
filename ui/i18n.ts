@@ -67,7 +67,7 @@ export function t(key: MessageKey, values: Values = {}): string {
 // Only server-authored messages pass through this compatibility layer. User
 // names, addresses, keys and configuration contents are never translated.
 const aliases = legacy as Record<string, string>;
-const patterns = Object.entries(aliases).filter(([source]) => source.includes('{value}')).map(([source, target]) => ({
+const patterns = [...Object.entries(aliases), ...Object.keys(en).map(key => [key, key])].filter(([source]) => source.includes('{value}')).map(([source, target]) => ({
   pattern: new RegExp('^' + source.split('{value}').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.*)') + '$'), target,
 }));
 export function serverMessage(value: unknown): string {

@@ -31,6 +31,7 @@ func run() error {
 	cert := flag.String("tls-cert", "", "TLS certificate file")
 	key := flag.String("tls-key", "", "TLS private key file")
 	allowHTTP := flag.Bool("allow-http", false, "deprecated compatibility flag; non-loopback listeners always use HTTPS")
+	resetAdmin := flag.Bool("reset-admin", false, "remove the administrator account and TOTP, then exit; the next start creates a new setup token (stop service first)")
 	resetOTP := flag.Bool("reset-totp", false, "disable TOTP while panel is stopped (local recovery)")
 	archive := flag.String("restore-vpn", "", "restore a VPN archive into a fresh directory; read passphrase from stdin")
 	resetAccess := flag.String("reset-panel-access", "", "reset panel policy to public, local, or lan, then exit (stop service first)")
@@ -98,8 +99,19 @@ func run() error {
 		return err
 	}
 	defer store.Close()
+	if *resetAdmin {
+		if err := store.ResetAdmin(); err != nil {
+			return err
+		}
+		fmt.Printf("Administrator removed. Start the service, then read the new setup token: %s\n", filepath.Join(absolute, "setup-token"))
+		return nil
+	}
 	if *resetOTP {
-		return store.ResetTwoFactor()
+		if err := store.ResetTwoFactor(); err != nil {
+			return err
+		}
+		fmt.Println("TOTP disabled. Start the service and sign in with the password.")
+		return nil
 	}
 	if *archive != "" {
 		if *mode != "live" {
@@ -158,19 +170,23 @@ func run() error {
 	}
 	var engine app.Engine = app.NewDemoEngine()
 	if *mode == "live" {
+		// Command output is parsed; keep it independent of the system language.
+		_ = os.Setenv("LC_ALL", "C")
 		engine = &app.LiveEngine{ConfigDir: *configDir}
 	}
 	service, err := app.NewService(store, engine, *mode, version)
 	if err != nil {
 		return err
 	}
-	server, err := app.NewHTTP(service, web.Files(), *origin, *cert != "" || len(*origin) >= 8 && (*origin)[:8] == "https://", trustedProxy)
+	service.Log = os.Stderr
+	server, err := app.NewHTTP(service, web.Files(), *origin, *cert != "" || strings.HasPrefix(*origin, "https://"), trustedProxy)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	go service.Run(ctx)
+	monitor := make(chan struct{})
+	go func() { defer close(monitor); service.Run(ctx) }()
 	scheme := "http"
 	if *cert != "" {
 		scheme = "https"
@@ -184,7 +200,15 @@ func run() error {
 	} else if !store.HasAdmin() {
 		fmt.Printf("First setup: read the private token file %s locally. Do not share it.\n", filepath.Join(absolute, "setup-token"))
 	}
-	return app.Serve(ctx, server.Handler(), *listen, *cert, *key)
+	err = app.Serve(ctx, server.Handler(), *listen, *cert, *key)
+	// Requests and polling have to finish before pending totals are saved and
+	// the deferred calls close the database and release the data lock.
+	cancel()
+	<-monitor
+	if flushErr := service.Flush(); flushErr != nil {
+		fmt.Fprintln(os.Stderr, "Could not save the latest traffic totals:", flushErr)
+	}
+	return err
 }
 func main() {
 	if err := run(); err != nil {

@@ -63,6 +63,10 @@ func (u *Usage) add(now time.Time, r RuntimePeer, online bool) {
 	u.Rx = r.Rx
 	u.Tx = r.Tx
 }
+func validGroupAndQuota(group string, quota uint64) bool {
+	return (group == "" || validName(group)) && quota <= 1<<50
+}
+
 func (p Peer) exceeded(now time.Time) bool {
 	return p.Quota > 0 && p.Usage.Month == now.UTC().Format("2006-01") && p.Usage.Monthly >= p.Quota
 }
@@ -98,7 +102,13 @@ func (s *Service) account(ctx context.Context, server Server, peers []Peer, runt
 	if apply {
 		err = s.applyControl(ctx, server, peers, server, next)
 	} else {
-		err = s.store.SaveControl(server, next)
+		s.pendingUsage = make(map[string]Usage, len(next))
+		for _, p := range next {
+			s.pendingUsage[p.ID] = p.Usage
+		}
+		if time.Since(s.lastCheckpoint) >= usageCheckpoint {
+			err = s.saveControl(server, next)
+		}
 	}
 	if err != nil {
 		return errors.New("Traffic accounting failed. Check quota enforcement.")
@@ -117,7 +127,7 @@ func (s *Service) monitorError() {
 func (s *Service) expire(ctx context.Context) {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
-	old, err := s.store.Peers()
+	old, err := s.loadPeers()
 	if err != nil {
 		s.monitorError()
 		return
@@ -161,7 +171,7 @@ func (s *Service) changeClients(ctx context.Context, c ClientChange) error {
 	if err != nil {
 		return err
 	}
-	old, err := s.store.Peers()
+	old, err := s.loadPeers()
 	if err != nil {
 		return err
 	}
@@ -207,7 +217,7 @@ func (s *Service) changeClients(ctx context.Context, c ClientChange) error {
 			case "edit":
 				c.Name = strings.TrimSpace(c.Name)
 				c.Group = strings.TrimSpace(c.Group)
-				if !validName(c.Name) || (c.Group != "" && !validName(c.Group)) || c.Quota > 1<<50 {
+				if !validName(c.Name) || !validGroupAndQuota(c.Group, c.Quota) {
 					return errors.New("Invalid client name, group or quota")
 				}
 				for _, q := range old {
@@ -215,7 +225,10 @@ func (s *Service) changeClients(ctx context.Context, c ClientChange) error {
 						return errors.New("A client with this name already exists")
 					}
 				}
-				if c.ExpiresAt != nil && (!c.ExpiresAt.After(now) || c.ExpiresAt.After(now.AddDate(5, 0, 0))) {
+				// Date inputs drop seconds. An untouched date must not block other edits.
+				if sameMinute(c.ExpiresAt, p.ExpiresAt) {
+					c.ExpiresAt = p.ExpiresAt
+				} else if c.ExpiresAt != nil && (!c.ExpiresAt.After(now) || c.ExpiresAt.After(now.AddDate(5, 0, 0))) {
 					return errors.New("Expiry must be in the future and within 5 years")
 				}
 				if c.Options != nil {
@@ -247,7 +260,7 @@ func (s *Service) changeClients(ctx context.Context, c ClientChange) error {
 		return errors.New("Client not found")
 	}
 	if c.Action == "edit" && serverConfig(server, old, true) == serverConfig(server, next, true) {
-		return s.store.SaveControl(server, next)
+		return s.saveControl(server, next)
 	}
 	return s.applyControl(ctx, server, old, server, next)
 }
@@ -256,17 +269,50 @@ func (s *HTTPServer) clients(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &c) {
 		return
 	}
+	names := s.clientNames(c.IDs...)
 	if err := s.service.changeClients(r.Context(), c); err != nil {
 		apiError(w, 400, err.Error())
 		return
 	}
-	level := "info"
-	if c.Action == "delete" || c.Action == "rotate" {
-		level = "warning"
+	level, detail := "info", "Client updated: "
+	switch c.Action {
+	case "pause":
+		detail = "Client access paused: "
+	case "resume":
+		detail = "Client enabled: "
+	case "delete":
+		level, detail = "warning", "Client deleted: "
+	case "rotate":
+		level, detail = "warning", "Client keys rotated: "
 	}
-	s.service.Event(level, "peer."+c.Action, fmt.Sprintf("Client operation %s (%d)", c.Action, len(c.IDs)))
-	s.service.Collect(r.Context())
+	s.service.Event(level, "peer."+c.Action, detail+names)
+	s.service.Refresh(r.Context())
 	jsonResponse(w, 200, true)
+}
+
+// clientNames describes the clients of an event; long lists are shortened.
+func (s *HTTPServer) clientNames(ids ...string) string {
+	peers, err := s.store.Peers()
+	if err != nil {
+		return "—"
+	}
+	names := []string{}
+	for _, p := range peers {
+		if slices.Contains(ids, p.ID) {
+			names = append(names, p.Name)
+		}
+	}
+	if more := len(names) - 5; more > 0 {
+		return fmt.Sprintf("%s +%d", strings.Join(names[:5], ", "), more)
+	}
+	return strings.Join(names, ", ")
+}
+
+func sameMinute(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Truncate(time.Minute).Equal(b.Truncate(time.Minute))
 }
 
 func networks(v string) string {
@@ -295,7 +341,7 @@ func (s *Service) importPlan(ctx context.Context, raw string, preview bool) (out
 	if err != nil {
 		return out, err
 	}
-	existing, err := s.store.Peers()
+	existing, err := s.loadPeers()
 	if err != nil {
 		return out, err
 	}
@@ -363,6 +409,19 @@ func (s *Service) importPlan(ctx context.Context, raw string, preview bool) (out
 			out.Retained++
 		}
 	}
+	names := map[string]bool{}
+	for _, p := range existing {
+		names[p.Name] = true
+	}
+	for i, n := 0, 1; i < len(peers); i++ {
+		if slices.ContainsFunc(existing, func(p Peer) bool { return p.ID == peers[i].ID }) {
+			continue
+		}
+		for ; names[fmt.Sprintf("Imported %d", n)]; n++ {
+		}
+		peers[i].Name = fmt.Sprintf("Imported %d", n)
+		names[peers[i].Name] = true
+	}
 	if _, _, e := parseImport(serverConfig(server, peers, true), server.Interface); e != nil {
 		return out, e
 	}
@@ -370,7 +429,7 @@ func (s *Service) importPlan(ctx context.Context, raw string, preview bool) (out
 		return out, errors.New("Client limit is 1024")
 	}
 	if !preview {
-		err = s.store.SaveControl(server, peers)
+		err = s.saveControl(server, peers)
 	}
 	return out, err
 }

@@ -143,6 +143,7 @@ mkdir "$TEST_DIR/first"
   grep -q -- '--listen 0.0.0.0:8787 --data-dir' "$WGS_UNIT_DIR/wgsimple.service"
   ! grep -q -- '--allow-http' "$WGS_UNIT_DIR/wgsimple.service"
   grep -q 'CapabilityBoundingSet=CAP_NET_ADMIN' "$WGS_UNIT_DIR/wgsimple.service"
+  grep -q '^StandardError=journal$' "$WGS_UNIT_DIR/wgsimple.service"
   [[ ! -e $WGS_STATE_DIR/telemetry.db ]]
 )
 printf '%s\n' 'PASS first installation and private service defaults'
@@ -197,6 +198,21 @@ mkdir "$TEST_DIR/update"
   [[ -f $CASE_DIR/active ]]
 )
 printf '%s\n' 'PASS update preserves service, client database and VPN config'
+
+mkdir "$TEST_DIR/update-logs"
+(
+  prepare_case "$TEST_DIR/update-logs"
+  printf old-binary > "$WGS_BIN_DIR/wgsimple"
+  # The unit of version 0.6 with an administrator's own additions.
+  WGS_PANEL_LISTEN=127.0.0.1:9000 wgs_write_unit
+  sed -i 's/^\(StandardOutput\|StandardError\)=.*/\1=null/; s/^MemoryMax=.*/MemoryMax=256M/' "$WGS_UNIT_DIR/wgsimple.service"
+  wgs_install > /dev/null
+  [[ $(grep -c '^Standard\(Output\|Error\)=journal$' "$WGS_UNIT_DIR/wgsimple.service") -eq 2 ]]
+  grep -q '^MemoryMax=256M$' "$WGS_UNIT_DIR/wgsimple.service"
+  grep -q -- '--listen 127.0.0.1:9000 ' "$WGS_UNIT_DIR/wgsimple.service"
+  grep -q '^StandardError=null$' "$WGS_TEMP/previous-unit"
+)
+printf '%s\n' 'PASS update enables service logs and keeps other unit changes'
 
 mkdir "$TEST_DIR/no-start"
 (

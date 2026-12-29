@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" dir="ltr" data-design="v2">
+<html lang="en" dir="ltr">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,12 +8,11 @@
     <title>WireGuard Simple · Network console</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/style.css" />
-    <link id="design-v2" rel="stylesheet" href="/design-v2.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <div id="app"><div class="boot"><span class="boot-mark">W</span><p>Loading network console…</p></div></div>
-    <div id="toast" role="status" aria-live="polite"></div>
+    <div id="app"><div class="boot"><p>Loading network console…</p></div></div>
+    <div id="toast" popover="manual" role="status" aria-live="polite"></div>
     <dialog id="modal" aria-labelledby="modal-title"></dialog>
   </body>
 </html>

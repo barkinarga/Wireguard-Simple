@@ -57,6 +57,14 @@ func request(h http.Handler, method, path string, body any, cookie *http.Cookie,
 	h.ServeHTTP(w, r)
 	return w
 }
+func newRequest(method, path, body string, cookie *http.Cookie, csrf string) (*http.Request, *httptest.ResponseRecorder) {
+	r := httptest.NewRequest(method, "http://127.0.0.1:8787"+path, strings.NewReader(body))
+	r.RemoteAddr = "127.0.0.1:20000"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-CSRF-Token", csrf)
+	r.AddCookie(cookie)
+	return r, httptest.NewRecorder()
+}
 func demoLogin(t *testing.T, h http.Handler) (*http.Cookie, string) {
 	t.Helper()
 	w := request(h, "GET", "/api/session", nil, nil, "")
@@ -548,5 +556,30 @@ func TestLiveInterfaceAddressAndMTUValidation(t *testing.T) {
 	}
 	if interfaceMatches([]byte(`[]`), s) {
 		t.Fatal("missing interface accepted")
+	}
+}
+
+func TestNewClientGroupAndQuota(t *testing.T) {
+	store, _, server := fixture(t, "demo")
+	h := server.Handler()
+	c, csrf := demoLogin(t, h)
+	add := func(name, group string, quota uint64) int {
+		return request(h, "POST", "/api/peers", map[string]any{"name": name, "group": group, "quota": quota}, c, csrf).Code
+	}
+	if code := add("Tablet", " Family ", 5<<30); code != 201 {
+		t.Fatal(code)
+	}
+	peers, err := store.Peers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := peers[len(peers)-1]; p.Group != "Family" || p.Quota != 5<<30 {
+		t.Fatalf("group %q, quota %d", p.Group, p.Quota)
+	}
+	if code := add("Bad group", strings.Repeat("x", 65), 0); code != 400 {
+		t.Fatal("long group", code)
+	}
+	if code := add("Bad quota", "", 1<<51); code != 400 {
+		t.Fatal("huge quota", code)
 	}
 }

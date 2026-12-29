@@ -206,6 +206,22 @@ func (s *Store) Admin() (username, hash string, err error) {
 	err = s.db.QueryRow(`SELECT username,password FROM admin WHERE id=1`).Scan(&username, &hash)
 	return
 }
+
+// ResetAdmin removes the administrator and two-factor authentication so that a
+// new setup token is created at the next start. VPN clients are not affected.
+func (s *Store) ResetAdmin() error {
+	result, err := s.db.Exec(`DELETE FROM admin`)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return errors.New("No administrator account exists; use the setup token to create one")
+	}
+	if err = os.Remove(filepath.Join(s.dir, "setup-token")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return s.ResetTwoFactor()
+}
 func (s *Store) ChangePassword(hash string) error {
 	_, err := s.db.Exec(`UPDATE admin SET password=? WHERE id=1`, hash)
 	return err
@@ -322,18 +338,12 @@ func insertRecord(db *sql.DB, kind string, value any) error {
 	return nil
 }
 
-type PeerSample struct {
-	ID        string     `json:"id"`
-	Rx        uint64     `json:"rx"`
-	Tx        uint64     `json:"tx"`
-	Handshake *time.Time `json:"handshake,omitempty"`
-}
 type HistorySample struct {
-	Point Point        `json:"point"`
-	Peers []PeerSample `json:"peers"`
+	Point Point `json:"point"`
 }
 
-func (s *Store) History(limit int) ([]Point, error) {
+// History returns the traffic of a period, averaged to at most 360 points.
+func (s *Store) History(span time.Duration) ([]Point, error) {
 	s.teleMu.Lock()
 	defer s.teleMu.Unlock()
 	out := []Point{}
@@ -349,23 +359,20 @@ func (s *Store) History(limit int) ([]Point, error) {
 			return nil, err
 		}
 	}
-	rows, err := s.telemetry.Query(`SELECT value FROM records WHERE kind='sample' ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := s.telemetry.Query(`SELECT CAST(avg(time) AS INTEGER), avg(value->>'$.point.rx'), avg(value->>'$.point.tx'), max(value->>'$.point.active')
+		FROM records WHERE kind='sample' AND time>=? AND json_valid(value) GROUP BY time/? ORDER BY 1`, time.Now().Add(-span).Unix(), max(1, int64(span/time.Second)/360))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var raw string
-		var sample HistorySample
-		if err = rows.Scan(&raw); err != nil {
+		var at int64
+		var p Point
+		if err = rows.Scan(&at, &p.Rx, &p.Tx, &p.Active); err != nil {
 			return nil, err
 		}
-		if json.Unmarshal([]byte(raw), &sample) == nil {
-			out = append(out, sample.Point)
-		}
-	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
+		p.Time = time.Unix(at, 0).UTC()
+		out = append(out, p)
 	}
 	return out, rows.Err()
 }

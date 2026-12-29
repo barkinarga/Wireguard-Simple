@@ -4,7 +4,9 @@ set -euo pipefail
 # Resolve the sibling module without dirname, which may not be installed yet.
 wgs_script_dir=${BASH_SOURCE[0]%/*}
 if [[ $wgs_script_dir == "${BASH_SOURCE[0]}" ]]; then wgs_script_dir=.; fi
+# shellcheck source=dependencies.sh
 source "$wgs_script_dir/dependencies.sh"
+# shellcheck source=panel-output.sh
 source "$wgs_script_dir/panel-output.sh"
 
 WGS_BIN_DIR=/usr/local/bin
@@ -25,7 +27,6 @@ WGS_WAS_ENABLED=0
 WGS_UNIT_EXISTED=0
 WGS_BINARY_EXISTED=0
 WGS_START_ATTEMPTED=0
-WGS_DISTRO=
 WGS_FAMILY=
 WGS_MANAGER=
 WGS_IP_PACKAGE=
@@ -100,7 +101,7 @@ wgs_platform() {
     wgs_fail 'Do not run this installer on WSL; use the target Linux server'; return 1
   fi
   [[ -f /etc/os-release ]] || { wgs_fail 'Could not determine the Linux distribution'; return 1; }
-  local ID= VERSION_ID= NAME=
+  local ID='' VERSION_ID='' NAME=''
   source /etc/os-release
   wgs_distribution "$ID" "$VERSION_ID" "$NAME" || return 1
   if [[ -e /run/ostree-booted ]]; then wgs_fail 'Immutable/ostree systems require a separate deployment method'; return 1; fi
@@ -163,13 +164,20 @@ ReadWritePaths=$WGS_STATE_DIR $WGS_CONFIG_DIR
 MemoryHigh=128M
 MemoryMax=192M
 TasksMax=64
-StandardOutput=null
-StandardError=null
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
 UNIT
   chmod 0644 "$WGS_UNIT_DIR/wgsimple.service"
+}
+wgs_enable_service_logs() {
+  # Up to version 0.6 our unit discarded startup errors and failed sign-ins.
+  local unit=$1
+  if grep -q '^Description=WireGuard Simple management console$' "$unit"; then
+    sed -i 's/^StandardOutput=null$/StandardOutput=journal/; s/^StandardError=null$/StandardError=journal/' "$unit"
+  fi
 }
 wgs_network_unit() {
   cat > "$WGS_UNIT_DIR/wgsimple-network.service" <<UNIT
@@ -202,10 +210,10 @@ wgs_configure_firewall() {
   fi
 }
 wgs_ready() {
-  local attempt command_line port=8787
+  local command_line port=8787
   command_line=$(systemctl show --property=ExecStart --value wgsimple.service 2>/dev/null) || command_line=
   if [[ $command_line =~ --listen[=[:space:]]+[^[:space:]\;]*:([0-9]{1,5})([[:space:]\;]|$) ]]; then port=${BASH_REMATCH[1]}; fi
-  for attempt in {1..20}; do
+  for _ in {1..20}; do
     if systemctl is-active --quiet wgsimple.service; then
       # Only a loopback health probe skips verification, never a download/login.
       if curl --noproxy '*' --insecure --fail --silent --max-time 2 https://127.0.0.1:$port/healthz >/dev/null 2>&1 || \
@@ -213,6 +221,7 @@ wgs_ready() {
     fi
     sleep 1
   done
+  wgs_message 'The panel did not become ready. Read: journalctl -u wgsimple.service --no-pager' >&2
   wgs_fail 'Panel health check failed; restoring the previous installation. Use --no-start for custom service settings'
 }
 wgs_replace_binary() {
@@ -305,7 +314,7 @@ wgs_install() {
   install -d -m 0755 "$WGS_BIN_DIR" "$WGS_UNIT_DIR"
   install -d -m 0700 "$WGS_STATE_DIR" "$WGS_CONFIG_DIR"
   wgs_replace_binary "$WGS_BINARY"
-  if ((WGS_UNIT_EXISTED == 0)); then wgs_write_unit; fi
+  if ((WGS_UNIT_EXISTED == 0)); then wgs_write_unit; else wgs_enable_service_logs "$unit"; fi
   if ((WGS_NETWORK_NEW)); then wgs_network_unit; fi
   if [[ $WGS_NETWORK != off && ( $WGS_NETWORK_NEW == 1 || -f $WGS_UNIT_DIR/wgsimple-network.service ) ]]; then
     # Keep this intent across a failed first setup so a normal retry resumes it.

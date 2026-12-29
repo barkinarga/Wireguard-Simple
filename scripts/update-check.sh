@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Embedded in the self-extracting installer; safe to source in isolated tests.
 wgs_release_version() {
   [[ $1 =~ ^v?([0-9]{1,8})\.([0-9]{1,8})\.([0-9]{1,8})$ ]]
@@ -24,7 +25,7 @@ wgs_installed_version() {
 }
 wgs_check_release() {
   local work=$1 bundled=$2; shift 2
-  local arg redirect latest installed= checksum result
+  local arg redirect latest installed='' checksum result
   local repo=https://github.com/barkinarga/Wireguard-Simple
   for arg in "$@"; do
     case $arg in --no-update-check|--check) return 0 ;; esac

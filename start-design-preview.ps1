@@ -19,8 +19,7 @@ try {
     $env:GOARCH = 'amd64'
     & $previewGo build -o '.tools\wgsimple-design-preview.exe' ./cmd/wgsimple
     if ($LASTEXITCODE -ne 0) { throw 'Preview build failed' }
-    Write-Host "Original: http://127.0.0.1:$Port/?design=v1"
-    Write-Host "V2:       http://127.0.0.1:$Port/"
+    Write-Host "Preview: http://127.0.0.1:$Port/"
     Write-Host 'Demo only. Press Ctrl+C to stop.'
     & '.\.tools\wgsimple-design-preview.exe' --mode demo --listen "127.0.0.1:$Port" --data-dir '.data/design-preview-v2'
     if ($LASTEXITCODE -ne 0) { throw 'Preview stopped with an error. Check whether the port is already in use.' }

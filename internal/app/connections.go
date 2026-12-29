@@ -91,6 +91,31 @@ func (s *Service) observe(cfg Settings, now time.Time, views []PeerView) error {
 	return nil
 }
 
+// flushConnections saves intervals observed since their last checkpoint.
+func (s *Service) flushConnections() error {
+	pending := []observation{}
+	for _, o := range s.observed {
+		if o.Last.After(o.saved) {
+			pending = append(pending, o)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	cfg, err := s.store.Settings()
+	if err != nil {
+		return err
+	}
+	if err = s.store.writeConnections(cfg, pending); err != nil {
+		return err
+	}
+	for _, o := range pending {
+		o.saved = o.Last
+		s.observed[o.Peer] = o
+	}
+	return nil
+}
+
 func (s *Store) writeConnections(cfg Settings, pending []observation) error {
 	s.teleMu.Lock()
 	defer s.teleMu.Unlock()
@@ -170,7 +195,7 @@ func (s *HTTPServer) connections(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "Could not read history")
 		return
 	}
-	jsonResponse(w, 200, rows)
+	compressedJSON(w, r, rows)
 }
 
 func (s *Store) connections(ctx context.Context, cfg Settings, peer string, since, until time.Time) ([]connection, error) {

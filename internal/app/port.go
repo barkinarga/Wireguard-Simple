@@ -3,12 +3,28 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 )
 
+// UFW locks /run and rewrites /etc/ufw, which the panel's service sandbox keeps
+// read-only. Ask systemd to run only that tool outside the sandbox instead of
+// granting the web-facing process write access to the firewall configuration.
+func hostRunner(run firewallRunner, systemd bool) firewallRunner {
+	return func(ctx context.Context, name string, args []string, input string) ([]byte, error) {
+		if systemd && name == "ufw" {
+			args = append([]string{"--quiet", "--wait", "--pipe", "--collect", "--setenv=LC_ALL=C", "--", name}, args...)
+			name = "systemd-run"
+		}
+		return run(ctx, name, args, input)
+	}
+}
+
 // Add only missing permissions. Old rules may be owned by the administrator.
 func (s *Service) changePort(ctx context.Context, old, next Server, peers []Peer) error {
-	f, e := detectFirewall(ctx, command, exec.LookPath)
+	_, delegate := exec.LookPath("systemd-run")
+	_, booted := os.Stat("/run/systemd/system")
+	f, e := detectFirewall(ctx, hostRunner(command, delegate == nil && booted == nil), exec.LookPath)
 	if e != nil {
 		return e
 	}

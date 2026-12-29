@@ -129,7 +129,7 @@ if bash "$candidate" --no-update-check > "$work/failed-update.log" 2>&1; then
   echo 'Candidate unexpectedly succeeded despite injected startup failure' >&2; exit 1
 fi
 [[ $(sha256sum /usr/local/bin/wgsimple | awk '{print $1}') == "$old_hash" ]]
-for attempt in {1..20}; do
+for _ in {1..20}; do
   if curl --noproxy '*' --cacert "$work/panel.crt" -fsS --max-time 2 https://127.0.0.1:8787/healthz >/dev/null 2>&1; then break; fi
   sleep 1
 done

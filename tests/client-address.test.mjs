@@ -11,14 +11,20 @@ test('suggests the first gap, reserving the server and every existing client', (
   assert.equal(preview('10.8.4.6/29', peers('10.8.4.1/32, 10.8.4.2/32')).next, '10.8.4.3/32');
   assert.equal(preview('192.168.42.1/24', []).next, '192.168.42.2/32');
 });
-test('no proposal for exhausted pools or routed subnets; manual addresses remain checked', () => {
+test('no proposal for exhausted pools; manual addresses remain checked', () => {
   assert.equal(preview('10.0.0.1/30', peers('10.0.0.2/32')).next, '');
   assert.equal(issue('10.0.0.1/30', peers('10.0.0.2/32'), ''), 'No available client address in the server subnet');
-  assert.equal(preview('10.0.0.1/24', peers('10.0.0.128/25')).next, '');
   assert.ok(issue('10.0.0.1/24', peers('10.0.0.128/25'), '10.0.0.130/32'));
   assert.equal(issue('10.0.0.1/24', peers('10.0.0.128/25'), '10.0.0.2/32'), '');
   assert.equal(preview('10.0.0.0/31', []).next, '');
   assert.equal(preview('invalid', []).next, '');
+});
+test('IPv6 and routed subnets do not disable automatic addresses', () => {
+  assert.equal(preview('10.0.0.1/24', peers('10.0.0.128/25')).next, '10.0.0.2/32');
+  assert.equal(preview('10.0.0.1/29', peers('10.0.0.0/30')).next, '10.0.0.4/32');
+  assert.equal(preview('10.0.0.1/24', peers('10.0.0.2/32, fd00::2/128', '192.168.5.0/24')).next, '10.0.0.3/32');
+  assert.equal(issue('10.0.0.1/24', peers('10.0.0.2/32, fd00::2/128', '10.0.0.128/25'), ''), '');
+  assert.equal(issue('10.0.0.1/24', peers('10.0.0.2/32, fd00::2/128'), '10.0.0.3/32'), '');
 });
 test('validates manual IPs and rejects server, reserved, overlapping and foreign addresses', () => {
   const occupied = peers('10.64.0.2/32');

@@ -7,9 +7,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/netip"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 )
@@ -30,7 +32,10 @@ type Service struct {
 	points                          []Point
 	historyErr                      string
 	wake                            chan struct{}
-	lastCleanup                     time.Time
+	lastCleanup, lastCheckpoint     time.Time
+	pendingUsage                    map[string]Usage
+	revision                        revisions
+	Log                             io.Writer // receives warnings and sign-ins; nil discards them
 }
 
 func NewService(store *Store, engine Engine, mode, version string) (*Service, error) {
@@ -54,7 +59,7 @@ func NewService(store *Store, engine Engine, mode, version string) (*Service, er
 		}
 	}
 	if cfg, err := store.Settings(); err == nil && cfg.AuditEnabled {
-		s.events, _ = store.Audits(200)
+		s.events, _ = store.Audits(maxEvents)
 	}
 	peers, err := store.Peers()
 	if err != nil {
@@ -130,29 +135,24 @@ func (s *Service) Run(ctx context.Context) {
 		}
 	}
 }
-func (s *Service) Snapshot() Snapshot {
+func (s *Service) Event(level, action, detail string) { s.EventFrom("", level, action, detail) }
+
+// EventFrom also names the client address. Such events and all warnings are
+// written to the service log, where tools such as fail2ban can read them.
+func (s *Service) EventFrom(source, level, action, detail string) {
+	e := Event{ID: token(10), Time: time.Now().UTC(), Level: level, Action: action, Detail: detail, Source: source}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if time.Since(s.lastView) > 15*time.Second {
-		select {
-		case s.wake <- struct{}{}:
-		default:
-		}
-	}
-	s.lastView = time.Now()
-	v := s.snapshot
-	v.Points = append([]Point{}, s.points...)
-	v.Events = append([]Event{}, s.events...)
-	return v
-}
-func (s *Service) Event(level, action, detail string) {
-	e := Event{ID: token(10), Time: time.Now().UTC(), Level: level, Action: action, Detail: detail}
-	s.mu.Lock()
+	s.revision.event++
+	e.number = s.revision.event
 	s.events = append(s.events, e)
-	if len(s.events) > 200 {
-		s.events = s.events[len(s.events)-200:]
-	}
+	s.trimEvents()
 	s.mu.Unlock()
+	if s.Log != nil && (level != "info" || source != "") {
+		if source != "" {
+			detail = "source=" + source + " " + detail
+		}
+		fmt.Fprintln(s.Log, level, action, detail)
+	}
 	cfg, err := s.store.Settings()
 	if err == nil {
 		if err = s.store.Record(cfg, "audit", e); err != nil {
@@ -161,7 +161,29 @@ func (s *Service) Event(level, action, detail string) {
 	}
 }
 
+// Failed sign-ins come from outside; they may fill only part of the list.
+func (s *Service) trimEvents() {
+	failure := func(e Event) bool { return e.Action == "auth.failure" }
+	failures := 0
+	for _, e := range s.events {
+		if failure(e) {
+			failures++
+		}
+	}
+	if failures > 50 {
+		first := slices.IndexFunc(s.events, failure)
+		s.events = slices.Delete(s.events, first, first+1)
+	}
+	if len(s.events) > maxEvents {
+		s.events = s.events[len(s.events)-maxEvents:]
+	}
+}
+
 func (s *Service) setHistoryError(message string) { s.mu.Lock(); s.historyErr = message; s.mu.Unlock() }
+
+// Refresh updates the snapshot after a change, even if the browser has already
+// disconnected: a cancelled command must not look like a stopped interface.
+func (s *Service) Refresh(ctx context.Context) { s.Collect(context.WithoutCancel(ctx)) }
 
 func (s *Service) Collect(ctx context.Context) {
 	// Shared with mutations so snapshots never combine a new database with an
@@ -178,7 +200,7 @@ func (s *Service) Collect(ctx context.Context) {
 		s.monitorError()
 		return
 	}
-	peers, err := s.store.Peers()
+	peers, err := s.loadPeers()
 	if err != nil {
 		s.monitorError()
 		return
@@ -219,6 +241,8 @@ func (s *Service) Collect(ctx context.Context) {
 	views := []PeerView{}
 	point := Point{Time: now}
 	dt := now.Sub(s.lastPoll).Seconds()
+	// Rates need an earlier reading; the first one after a start has none.
+	measured := !s.lastPoll.IsZero()
 	for _, p := range peers {
 		v := PeerView{Group: p.Group, Quota: p.Quota, QuotaPaused: p.QuotaPaused, Usage: p.Usage, Options: p.ClientConfig, ID: p.ID, Name: p.Name, Address: p.Address, PublicKey: p.PublicKey, Enabled: p.Enabled, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, HasConfig: p.PrivateKey != "", Status: "idle"}
 		if !p.Enabled {
@@ -236,7 +260,7 @@ func (s *Service) Collect(ctx context.Context) {
 				v.Status = "active"
 				point.Active++
 			}
-			if prev, ok := s.previous[p.PublicKey]; ok && dt > 0 && !s.lastPoll.IsZero() {
+			if prev, ok := s.previous[p.PublicKey]; ok && dt > 0 && measured {
 				v.RxRate = counterRate(prev.Rx, r.Rx, dt)
 				v.TxRate = counterRate(prev.Tx, r.Tx, dt)
 			}
@@ -257,12 +281,8 @@ func (s *Service) Collect(ctx context.Context) {
 		cpu = math.Max(0, math.Min(100, cpu))
 	}
 	s.lastIdle, s.lastTotal = idle, ticks
-	if cfg.HistoryEnabled && (s.lastPersist.IsZero() || now.Sub(s.lastPersist) >= time.Duration(cfg.SampleSeconds)*time.Second) {
-		counters := make([]PeerSample, 0, len(views))
-		for _, v := range views {
-			counters = append(counters, PeerSample{ID: v.ID, Rx: v.RxBytes, Tx: v.TxBytes, Handshake: v.LastHandshake})
-		}
-		if err = s.store.Record(cfg, "sample", HistorySample{Point: point, Peers: counters}); err != nil {
+	if measured && cfg.HistoryEnabled && (s.lastPersist.IsZero() || now.Sub(s.lastPersist) >= time.Duration(cfg.SampleSeconds)*time.Second) {
+		if err = s.store.Record(cfg, "sample", HistorySample{Point: point}); err != nil {
 			s.setHistoryError(err.Error())
 		} else {
 			s.setHistoryError("")
@@ -285,10 +305,13 @@ func (s *Service) Collect(ctx context.Context) {
 	if s.historyErr != "" {
 		warnings = append(warnings, s.historyErr)
 	}
-	s.points = append(s.points, point)
-	if len(s.points) > 120 {
-		s.points = s.points[len(s.points)-120:]
+	if measured {
+		s.points = append(s.points, point)
 	}
+	if len(s.points) > maxPoints {
+		s.points = s.points[len(s.points)-maxPoints:]
+	}
+	s.setPeers(views)
 	s.snapshot = Snapshot{Mode: s.mode, Version: s.version, StartedAt: s.started, UpdatedAt: now, Server: publicServer(server), Settings: cfg, Peers: views, InterfaceUp: up, Warnings: warnings, HistoryPaused: s.historyErr != "", Resources: Resources{AppMemory: mem.Sys, Goroutines: runtime.NumGoroutine(), HostMemoryTotal: total, HostMemoryUsed: used, HostCPU: cpu, DiskFree: free, DiskTotal: diskTotal, ControlBytes: controlBytes, TelemetryBytes: teleBytes}}
 }
 func counterRate(before, after uint64, seconds float64) float64 {
@@ -302,7 +325,7 @@ func (s *Service) applyControl(ctx context.Context, old Server, oldPeers []Peer,
 	if err := s.engine.Apply(ctx, next, peers); err != nil {
 		return err
 	}
-	if err := s.store.SaveControl(next, peers); err != nil {
+	if err := s.saveControl(next, peers); err != nil {
 		if rollbackErr := s.engine.Apply(context.WithoutCancel(ctx), old, oldPeers); rollbackErr != nil {
 			return errors.New("Save and rollback failed; check configuration from the Linux console")
 		}
@@ -328,7 +351,7 @@ func (s *Service) CreatePeerWithOptions(ctx context.Context, name string, expire
 	if err != nil {
 		return PeerView{}, err
 	}
-	peers, err := s.store.Peers()
+	peers, err := s.loadPeers()
 	if err != nil {
 		return PeerView{}, err
 	}
@@ -342,6 +365,9 @@ func (s *Service) CreatePeerWithOptions(ctx context.Context, name string, expire
 	}
 	if options == nil {
 		options = &CreatePeerOptions{}
+	}
+	if !validGroupAndQuota(options.Group, options.Quota) {
+		return PeerView{}, errors.New("Invalid client name, group or quota")
 	}
 	address, err := options.validate(server, peers)
 	if err != nil {
@@ -374,14 +400,14 @@ func (s *Service) CreatePeerWithOptions(ctx context.Context, name string, expire
 	if options.PresharedKey != "" {
 		pskText = options.PresharedKey
 	}
-	p := Peer{ID: token(12), Name: name, Address: address, PrivateKey: priv, PublicKey: pub, PresharedKey: pskText, Enabled: true, CreatedAt: time.Now().UTC(), ExpiresAt: expires}
+	p := Peer{ID: token(12), Name: name, Group: options.Group, Quota: options.Quota, Address: address, PrivateKey: priv, PublicKey: pub, PresharedKey: pskText, Enabled: true, CreatedAt: time.Now().UTC(), ExpiresAt: expires}
 	config := options.ClientConfigOptions
 	p.ClientConfig = &config
 	next := append(append([]Peer{}, peers...), p)
 	if err = s.applyControl(ctx, server, peers, server, next); err != nil {
 		return PeerView{}, err
 	}
-	return PeerView{ID: p.ID, Name: p.Name, Address: p.Address, PublicKey: p.PublicKey, Enabled: true, HasConfig: true, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, Status: "idle"}, nil
+	return PeerView{ID: p.ID, Name: p.Name, Group: p.Group, Quota: p.Quota, Address: p.Address, PublicKey: p.PublicKey, Enabled: true, HasConfig: true, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, Status: "idle"}, nil
 }
 func allocateIP(server Server, peers []Peer) (string, error) {
 	prefix, err := netip.ParsePrefix(server.Address)
@@ -389,18 +415,20 @@ func allocateIP(server Server, peers []Peer) (string, error) {
 		return "", err
 	}
 	used := map[netip.Addr]bool{prefix.Addr(): true}
+	routed := []netip.Prefix{}
 	for _, p := range peers {
 		for _, v := range splitCIDRs(p.Address) {
 			if pr, e := netip.ParsePrefix(v); e == nil {
-				if pr.Bits() != 32 {
-					return "", errors.New("Automatic IP allocation is disabled with routed subnets")
+				if pr.IsSingleIP() {
+					used[pr.Addr()] = true
+				} else if pr.Overlaps(prefix) {
+					routed = append(routed, pr)
 				}
-				used[pr.Addr()] = true
 			}
 		}
 	}
 	for ip := prefix.Masked().Addr().Next(); prefix.Contains(ip) && prefix.Contains(ip.Next()); ip = ip.Next() {
-		if !used[ip] {
+		if !used[ip] && !slices.ContainsFunc(routed, func(pr netip.Prefix) bool { return pr.Contains(ip) }) {
 			return ip.String() + "/32", nil
 		}
 	}
@@ -413,7 +441,7 @@ func (s *Service) ChangePeer(ctx context.Context, id string, enabled *bool, remo
 	if err != nil {
 		return err
 	}
-	old, err := s.store.Peers()
+	old, err := s.loadPeers()
 	if err != nil {
 		return err
 	}
@@ -456,7 +484,7 @@ func (s *Service) UpdateServer(ctx context.Context, input Server) error {
 	if err = input.Validate(); err != nil {
 		return err
 	}
-	peers, err := s.store.Peers()
+	peers, err := s.loadPeers()
 	if err != nil {
 		return err
 	}
@@ -470,6 +498,10 @@ func (s *Service) UpdateServer(ctx context.Context, input Server) error {
 				}
 			}
 		}
+	}
+	// Name, DNS, endpoint and client routes only shape client profiles.
+	if serverConfig(old, peers, true) == serverConfig(input, peers, true) {
+		return s.saveControl(input, peers)
 	}
 	if input.Port != old.Port && s.mode == "live" {
 		return s.changePort(ctx, old, input, peers)

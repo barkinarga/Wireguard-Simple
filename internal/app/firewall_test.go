@@ -400,3 +400,25 @@ func TestVPNPanelFirewalldScopesIdempotenceAndRollback(t *testing.T) {
 		})
 	}
 }
+
+// UFW must write /etc/ufw and /run, which the panel's own sandbox forbids.
+func TestUFWRunsOutsideTheServiceSandbox(t *testing.T) {
+	var got []string
+	run := func(_ context.Context, name string, args []string, input string) ([]byte, error) {
+		got = append([]string{name}, args...)
+		return nil, nil
+	}
+	hosted := hostRunner(run, true)
+	hosted(context.Background(), "ufw", []string{"status"}, "")
+	if strings.Join(got, " ") != "systemd-run --quiet --wait --pipe --collect --setenv=LC_ALL=C -- ufw status" {
+		t.Fatal(got)
+	}
+	hosted(context.Background(), "firewall-cmd", []string{"--state"}, "")
+	if strings.Join(got, " ") != "firewall-cmd --state" {
+		t.Fatal("only UFW needs delegation", got)
+	}
+	hostRunner(run, false)(context.Background(), "ufw", []string{"status"}, "")
+	if strings.Join(got, " ") != "ufw status" {
+		t.Fatal("systems without systemd keep the direct call", got)
+	}
+}
