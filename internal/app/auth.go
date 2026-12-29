@@ -7,10 +7,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/netip"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +39,10 @@ type Auth struct {
 func NewAuth(secure bool) *Auth {
 	return &Auth{sessions: map[[32]byte]session{}, attempts: map[string]attempt{}, passwordSlot: make(chan struct{}, 1), Secure: secure}
 }
-func (a *Auth) allowed(ip string) bool {
+
+// allowed counts an attempt. Keys name the kind of check and the client, so
+// failed sign-ins never block an administrator who is already signed in.
+func (a *Auth) allowed(key string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
@@ -50,7 +51,7 @@ func (a *Auth) allowed(ip string) bool {
 			delete(a.attempts, k)
 		}
 	}
-	v, found := a.attempts[ip]
+	v, found := a.attempts[key]
 	if !found {
 		if len(a.attempts) >= 1024 {
 			return false
@@ -58,8 +59,15 @@ func (a *Auth) allowed(ip string) bool {
 		v = attempt{Start: now}
 	}
 	v.Count++
-	a.attempts[ip] = v
+	a.attempts[key] = v
 	return v.Count <= 5
+}
+
+// reset forgets earlier failures after a check succeeded completely.
+func (a *Auth) reset(key string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.attempts, key)
 }
 func (a *Auth) create(w http.ResponseWriter, user string, agent ...string) session {
 	a.mu.Lock()
@@ -117,30 +125,26 @@ func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: "wgs_session", Value: "", Path: "/", HttpOnly: true, Secure: a.Secure, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 }
 func (s *HTTPServer) authRateKey(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
+	source, _ := s.clientIP(r)
+	if !source.IsValid() {
 		return r.RemoteAddr
-	}
-	peer, err := netip.ParseAddr(host)
-	if err != nil {
-		return host
-	}
-	peer = peer.Unmap()
-	source := peer
-	if s.trustedProxy.IsValid() && peer == s.trustedProxy {
-		// The configured proxy must overwrite the header with one address.
-		values := r.Header.Values("X-Real-IP")
-		if len(values) == 1 {
-			if client, err := netip.ParseAddr(strings.TrimSpace(values[0])); err == nil && client.Zone() == "" {
-				source = client.Unmap()
-			}
-		}
 	}
 	if source.Is6() {
 		// One IPv6 subnet can supply enough addresses to exhaust the table.
 		return netip.PrefixFrom(source, 64).Masked().String()
 	}
 	return source.String()
+}
+
+// passwordTurn allows one memory-hard verification at a time.
+func (s *HTTPServer) passwordTurn(w http.ResponseWriter) (release func(), ok bool) {
+	select {
+	case s.auth.passwordSlot <- struct{}{}:
+		return func() { <-s.auth.passwordSlot }, true
+	default:
+		apiError(w, 429, "Another verification is in progress")
+		return nil, false
+	}
 }
 func hashPassword(password string) (string, error) {
 	if utf8.RuneCountInString(password) < 12 || utf8.RuneCountInString(password) > 256 {
@@ -185,11 +189,4 @@ func (s *HTTPServer) authMutation(w http.ResponseWriter, r *http.Request) (sessi
 		}
 	}
 	return user, true
-}
-func parsePositiveInt(v string, fallback int) int {
-	n, e := strconv.Atoi(v)
-	if e != nil || n < 1 {
-		return fallback
-	}
-	return n
 }

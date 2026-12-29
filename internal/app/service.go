@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/netip"
 	"runtime"
@@ -33,6 +34,7 @@ type Service struct {
 	wake                            chan struct{}
 	lastCleanup, lastCheckpoint     time.Time
 	pendingUsage                    map[string]Usage
+	Log                             io.Writer // receives warnings and sign-ins; nil discards them
 }
 
 func NewService(store *Store, engine Engine, mode, version string) (*Service, error) {
@@ -147,19 +149,45 @@ func (s *Service) Snapshot() Snapshot {
 	v.Events = append([]Event{}, s.events...)
 	return v
 }
-func (s *Service) Event(level, action, detail string) {
-	e := Event{ID: token(10), Time: time.Now().UTC(), Level: level, Action: action, Detail: detail}
+func (s *Service) Event(level, action, detail string) { s.EventFrom("", level, action, detail) }
+
+// EventFrom also names the client address. Such events and all warnings are
+// written to the service log, where tools such as fail2ban can read them.
+func (s *Service) EventFrom(source, level, action, detail string) {
+	e := Event{ID: token(10), Time: time.Now().UTC(), Level: level, Action: action, Detail: detail, Source: source}
 	s.mu.Lock()
 	s.events = append(s.events, e)
-	if len(s.events) > 200 {
-		s.events = s.events[len(s.events)-200:]
-	}
+	s.trimEvents()
 	s.mu.Unlock()
+	if s.Log != nil && (level != "info" || source != "") {
+		if source != "" {
+			detail = "source=" + source + " " + detail
+		}
+		fmt.Fprintln(s.Log, level, action, detail)
+	}
 	cfg, err := s.store.Settings()
 	if err == nil {
 		if err = s.store.Record(cfg, "audit", e); err != nil {
 			s.setHistoryError(err.Error())
 		}
+	}
+}
+
+// Failed sign-ins come from outside; they may fill only part of the list.
+func (s *Service) trimEvents() {
+	failure := func(e Event) bool { return e.Action == "auth.failure" }
+	failures := 0
+	for _, e := range s.events {
+		if failure(e) {
+			failures++
+		}
+	}
+	if failures > 50 {
+		first := slices.IndexFunc(s.events, failure)
+		s.events = slices.Delete(s.events, first, first+1)
+	}
+	if len(s.events) > 200 {
+		s.events = s.events[len(s.events)-200:]
 	}
 }
 

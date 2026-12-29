@@ -163,13 +163,20 @@ ReadWritePaths=$WGS_STATE_DIR $WGS_CONFIG_DIR
 MemoryHigh=128M
 MemoryMax=192M
 TasksMax=64
-StandardOutput=null
-StandardError=null
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
 UNIT
   chmod 0644 "$WGS_UNIT_DIR/wgsimple.service"
+}
+wgs_enable_service_logs() {
+  # Up to version 0.6 our unit discarded startup errors and failed sign-ins.
+  local unit=$1
+  if grep -q '^Description=WireGuard Simple management console$' "$unit"; then
+    sed -i 's/^StandardOutput=null$/StandardOutput=journal/; s/^StandardError=null$/StandardError=journal/' "$unit"
+  fi
 }
 wgs_network_unit() {
   cat > "$WGS_UNIT_DIR/wgsimple-network.service" <<UNIT
@@ -213,6 +220,7 @@ wgs_ready() {
     fi
     sleep 1
   done
+  wgs_message 'The panel did not become ready. Read: journalctl -u wgsimple.service --no-pager' >&2
   wgs_fail 'Panel health check failed; restoring the previous installation. Use --no-start for custom service settings'
 }
 wgs_replace_binary() {
@@ -305,7 +313,7 @@ wgs_install() {
   install -d -m 0755 "$WGS_BIN_DIR" "$WGS_UNIT_DIR"
   install -d -m 0700 "$WGS_STATE_DIR" "$WGS_CONFIG_DIR"
   wgs_replace_binary "$WGS_BINARY"
-  if ((WGS_UNIT_EXISTED == 0)); then wgs_write_unit; fi
+  if ((WGS_UNIT_EXISTED == 0)); then wgs_write_unit; else wgs_enable_service_logs "$unit"; fi
   if ((WGS_NETWORK_NEW)); then wgs_network_unit; fi
   if [[ $WGS_NETWORK != off && ( $WGS_NETWORK_NEW == 1 || -f $WGS_UNIT_DIR/wgsimple-network.service ) ]]; then
     # Keep this intent across a failed first setup so a normal retry resumes it.

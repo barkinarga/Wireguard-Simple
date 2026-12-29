@@ -4,24 +4,32 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1" // RFC 6238 compatibility
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base32"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	qrcode "github.com/skip2/go-qrcode"
 )
 
 type policy struct {
-	Secret string
-	Last   int64
-	Idle   int
+	Secret   string
+	Last     int64
+	Idle     int
+	Recovery []string // SHA-256 digests of unused recovery codes
 }
 
 func (s *Store) policy() (v policy, err error) {
@@ -46,8 +54,7 @@ func (s *Store) ResetTwoFactor() error {
 	if e != nil {
 		return e
 	}
-	p.Secret = ""
-	p.Last = 0
+	p.disable()
 	return s.savePolicy(p)
 }
 
@@ -76,13 +83,60 @@ func (p *policy) accept(code string, now time.Time) bool {
 	return false
 }
 
+func (p *policy) disable() { p.Secret, p.Last, p.Recovery = "", 0, nil }
+
+func recoveryDigest(code string) string {
+	code = strings.NewReplacer("-", "", " ", "").Replace(strings.ToLower(code))
+	digest := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(digest[:])
+}
+
+// newRecoveryCodes replaces all recovery codes. Only their digests are stored;
+// every code holds 50 random bits and works once.
+func (p *policy) newRecoveryCodes() []string {
+	codes := make([]string, 8)
+	p.Recovery = make([]string, len(codes))
+	for i := range codes {
+		text := strings.ToLower(rand.Text())
+		codes[i] = text[:5] + "-" + text[5:10]
+		p.Recovery[i] = recoveryDigest(codes[i])
+	}
+	return codes
+}
+func (p *policy) redeem(code string) bool {
+	i := slices.Index(p.Recovery, recoveryDigest(code))
+	if i < 0 {
+		return false
+	}
+	p.Recovery = slices.Delete(p.Recovery, i, i+1)
+	return true
+}
+
 // passwordSlot serializes enrollment, login and changes to the replay counter.
 func (s *HTTPServer) loginCode(code string) bool {
 	p, e := s.store.policy()
 	if e != nil {
 		return false
 	}
-	return p.Secret == "" || (p.accept(code, time.Now()) && s.store.savePolicy(p) == nil)
+	if p.Secret == "" {
+		return true
+	}
+	recovery := !p.accept(code, time.Now())
+	if recovery && !p.redeem(code) || s.store.savePolicy(p) != nil {
+		return false
+	}
+	if recovery {
+		s.service.Event("warning", "auth.recovery", "Recovery code used to sign in")
+	}
+	return true
+}
+
+// The key stays on the server; the QR code is never sent to another service.
+func enrollment(user, secret string) (uri, qr string, err error) {
+	const issuer = "WireGuard%20Simple"
+	uri = fmt.Sprintf("otpauth://totp/%s:%s?secret=%s&issuer=%s&algorithm=SHA1&digits=6&period=30", issuer, url.PathEscape(user), secret, issuer)
+	png, err := qrcode.Encode(uri, qrcode.Medium, 256)
+	return uri, "data:image/png;base64," + base64.StdEncoding.EncodeToString(png), err
 }
 
 func (s *HTTPServer) sessions(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +160,7 @@ func (s *HTTPServer) sessions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.mu.Unlock()
-		jsonResponse(w, 200, map[string]any{"mfa": p.Secret != "", "idle": p.Idle, "sessions": entries})
+		jsonResponse(w, 200, map[string]any{"mfa": p.Secret != "", "recovery": len(p.Recovery), "idle": p.Idle, "sessions": entries})
 		return
 	}
 	var in struct {
@@ -128,7 +182,7 @@ func (s *HTTPServer) sessions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.mu.Unlock()
-		s.service.Event("info", "auth.revoke", "Other sessions revoked")
+		s.service.EventFrom(s.source(r), "info", "auth.revoke", "Other sessions revoked")
 		jsonResponse(w, 200, true)
 		return
 	}
@@ -136,19 +190,23 @@ func (s *HTTPServer) sessions(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "Available in live mode only")
 		return
 	}
-	if !a.allowed(s.authRateKey(r)) {
+	// Guesses of a code never share the budget that a correct password clears.
+	limit := "verify|" + s.authRateKey(r)
+	if in.Action == "enable" || in.Action == "disable" {
+		limit = "code|" + s.authRateKey(r)
+	}
+	if !a.allowed(limit) {
 		apiError(w, 429, "Wait one minute")
 		return
 	}
-	select {
-	case a.passwordSlot <- struct{}{}:
-		defer func() { <-a.passwordSlot }()
-	default:
-		apiError(w, 429, "Another verification is in progress")
+	release, ok := s.passwordTurn(w)
+	if !ok {
 		return
 	}
-	_, hash, e := s.store.Admin()
-	if e != nil || !verifyPassword(hash, in.Password) {
+	defer release()
+	// Enrollment continues in the session that confirmed the password.
+	user, hash, e := s.store.Admin()
+	if e != nil || in.Action != "enable" && !verifyPassword(hash, in.Password) {
 		apiError(w, 403, "Incorrect current password")
 		return
 	}
@@ -157,6 +215,7 @@ func (s *HTTPServer) sessions(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "Cannot read security settings")
 		return
 	}
+	var response any = true
 	switch in.Action {
 	case "begin":
 		if p.Secret != "" {
@@ -168,10 +227,17 @@ func (s *HTTPServer) sessions(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 500, "Could not generate key")
 			return
 		}
-		s.pendingSecret = base32.StdEncoding.EncodeToString(key)
+		secret := base32.StdEncoding.EncodeToString(key)
+		uri, qr, err := enrollment(user, secret)
+		if err != nil {
+			apiError(w, 500, "Could not generate QR code")
+			return
+		}
+		s.pendingSecret = secret
 		s.pendingSession = me.CSRF
 		s.pendingUntil = time.Now().Add(5 * time.Minute)
-		jsonResponse(w, 200, map[string]string{"secret": s.pendingSecret})
+		a.reset(limit)
+		jsonResponse(w, 200, map[string]string{"secret": secret, "uri": uri, "qr": qr})
 		return
 	case "enable":
 		if p.Secret != "" || s.pendingSession != me.CSRF || time.Now().After(s.pendingUntil) {
@@ -184,13 +250,13 @@ func (s *HTTPServer) sessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.pendingSecret = ""
+		response = map[string][]string{"recovery": p.newRecoveryCodes()}
 	case "disable":
-		if !p.accept(in.Code, time.Now()) {
+		if !p.accept(in.Code, time.Now()) && !p.redeem(in.Code) {
 			apiError(w, 400, "Invalid verification code")
 			return
 		}
-		p.Secret = ""
-		p.Last = 0
+		p.disable()
 	case "idle":
 		if in.Idle < 0 || in.Idle > 720 {
 			apiError(w, 400, "Use 0 to 720 minutes")
@@ -215,8 +281,9 @@ func (s *HTTPServer) sessions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.mu.Unlock()
-	s.service.Event("warning", "auth.security", "Security settings changed")
-	jsonResponse(w, 200, true)
+	a.reset(limit)
+	s.service.EventFrom(s.source(r), "warning", "auth.security", "Security settings changed")
+	jsonResponse(w, 200, response)
 }
 func (a *Auth) active(v session, now time.Time) bool {
 	return now.Before(v.Expires) && (a.idle == 0 || now.Sub(v.Last) < a.idle)
@@ -249,9 +316,9 @@ func (s *HTTPServer) updates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer res.Body.Close()
-	url := res.Header.Get("Location")
-	tag := strings.TrimPrefix(url, repo+"tag/")
-	if tag == url || !stableVersion.MatchString(tag) {
+	location := res.Header.Get("Location")
+	tag := strings.TrimPrefix(location, repo+"tag/")
+	if tag == location || !stableVersion.MatchString(tag) {
 		apiError(w, 502, "Unknown release")
 		return
 	}

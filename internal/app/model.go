@@ -203,6 +203,7 @@ type Event struct {
 	Level  string    `json:"level"`
 	Action string    `json:"action"`
 	Detail string    `json:"detail"`
+	Source string    `json:"source,omitempty"` // client address, for sign-ins
 }
 
 type Resources struct {

@@ -19,7 +19,10 @@ services:
       - state:/var/lib/wgsimple
       - /etc/wireguard:/etc/wireguard
     logging:
-      driver: none
+      driver: json-file
+      options:
+        max-size: 1m
+        max-file: "3"
     healthcheck:
       test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8787/healthz"]
       interval: 60s

@@ -121,17 +121,16 @@ func (s *HTTPServer) backup(w http.ResponseWriter, r *http.Request) {
 		Passphrase, Archive, Password string
 		Confirm                       bool
 	}
-	if !s.auth.allowed(s.authRateKey(r)) {
+	limit := "verify|" + s.authRateKey(r)
+	if !s.auth.allowed(limit) {
 		apiError(w, 429, "Wait one minute")
 		return
 	}
-	select {
-	case s.auth.passwordSlot <- struct{}{}:
-		defer func() { <-s.auth.passwordSlot }()
-	default:
-		apiError(w, 429, "Another verification is in progress")
+	release, ok := s.passwordTurn(w)
+	if !ok {
 		return
 	}
+	defer release()
 	if !decode(w, r, &in) {
 		return
 	}
@@ -141,6 +140,7 @@ func (s *HTTPServer) backup(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 403, "Incorrect current password")
 			return
 		}
+		s.auth.reset(limit)
 	}
 	svc := s.service
 	var a vpnArchive

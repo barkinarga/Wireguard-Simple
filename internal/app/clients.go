@@ -265,17 +265,43 @@ func (s *HTTPServer) clients(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &c) {
 		return
 	}
+	names := s.clientNames(c.IDs...)
 	if err := s.service.changeClients(r.Context(), c); err != nil {
 		apiError(w, 400, err.Error())
 		return
 	}
-	level := "info"
-	if c.Action == "delete" || c.Action == "rotate" {
-		level = "warning"
+	level, detail := "info", "Client updated: "
+	switch c.Action {
+	case "pause":
+		detail = "Client access paused: "
+	case "resume":
+		detail = "Client enabled: "
+	case "delete":
+		level, detail = "warning", "Client deleted: "
+	case "rotate":
+		level, detail = "warning", "Client keys rotated: "
 	}
-	s.service.Event(level, "peer."+c.Action, fmt.Sprintf("Client operation %s (%d)", c.Action, len(c.IDs)))
+	s.service.Event(level, "peer."+c.Action, detail+names)
 	s.service.Refresh(r.Context())
 	jsonResponse(w, 200, true)
+}
+
+// clientNames describes the clients of an event; long lists are shortened.
+func (s *HTTPServer) clientNames(ids ...string) string {
+	peers, err := s.store.Peers()
+	if err != nil {
+		return "—"
+	}
+	names := []string{}
+	for _, p := range peers {
+		if slices.Contains(ids, p.ID) {
+			names = append(names, p.Name)
+		}
+	}
+	if more := len(names) - 5; more > 0 {
+		return fmt.Sprintf("%s +%d", strings.Join(names[:5], ", "), more)
+	}
+	return strings.Join(names, ", ")
 }
 
 func sameMinute(a, b *time.Time) bool {

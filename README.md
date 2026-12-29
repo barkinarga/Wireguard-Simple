@@ -129,7 +129,7 @@ Each row contains the client ID and name, observed source IP (no port), first an
 
 History settings allow 16–512 MB, 1–30 days, and 30–3600-second sampling. The storage budget can cause older records to expire before the retention period. Recording pauses below 64 MB of free disk space; recording errors do not stop WireGuard traffic.
 
-`control.db` stores configuration and client keys. A separate `telemetry.db` is created only when persistent recording is needed. Turning recording off retains existing history until cleanup or explicit deletion. Operating system logs and administrator backups are outside this history budget. The supplied systemd unit does not persist the application's stdout/stderr.
+`control.db` stores configuration and client keys. A separate `telemetry.db` is created only when persistent recording is needed. Turning recording off retains existing history until cleanup or explicit deletion. Operating system logs and administrator backups are outside this history budget. The supplied systemd unit writes startup errors, warnings and sign-ins with their source IP to the system journal.
 
 Release binaries are approximately **12 MB per architecture**; system packages are additional. The memory card reports Go runtime memory, not process RSS. Small-server resource consumption has not yet been benchmarked.
 
@@ -178,7 +178,7 @@ On standard GitHub-hosted Ubuntu AMD64 and ARM64 machines, the installer lifecyc
 - Imported server files do not contain client private keys, so imported clients cannot receive regenerated configurations or QR codes from those files alone.
 - Live interface address/MTU changes require maintenance. Existing executable configuration hooks are not automatically managed.
 - The initial Linux service runs as root with capability and filesystem restrictions. Configuration and keys are protected by file permissions, without application-level disk encryption.
-- OIDC, two-factor authentication, roles, and notification integrations are not implemented. The optional Docker configuration has not been runtime-tested.
+- OIDC, roles, and notification integrations are not implemented. The optional Docker configuration has not been runtime-tested.
 
 ## License
 

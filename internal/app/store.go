@@ -206,6 +206,22 @@ func (s *Store) Admin() (username, hash string, err error) {
 	err = s.db.QueryRow(`SELECT username,password FROM admin WHERE id=1`).Scan(&username, &hash)
 	return
 }
+
+// ResetAdmin removes the administrator and two-factor authentication so that a
+// new setup token is created at the next start. VPN clients are not affected.
+func (s *Store) ResetAdmin() error {
+	result, err := s.db.Exec(`DELETE FROM admin`)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return errors.New("No administrator account exists; use the setup token to create one")
+	}
+	if err = os.Remove(filepath.Join(s.dir, "setup-token")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return s.ResetTwoFactor()
+}
 func (s *Store) ChangePassword(hash string) error {
 	_, err := s.db.Exec(`UPDATE admin SET password=? WHERE id=1`, hash)
 	return err

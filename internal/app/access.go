@@ -43,10 +43,9 @@ func (p PanelAccess) allows(raw string) bool {
 		return false
 	}
 	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		return false
-	}
-	ip = ip.Unmap()
+	return err == nil && p.allowsIP(ip.Unmap())
+}
+func (p PanelAccess) allowsIP(ip netip.Addr) bool {
 	if ip.IsLoopback() {
 		return true
 	}
@@ -115,8 +114,9 @@ func (s *HTTPServer) panelAllowed(r *http.Request) bool {
 	}
 	s.access.RLock()
 	defer s.access.RUnlock()
-	// Only the socket peer is trusted. Forwarded headers cannot bypass this policy.
-	return s.access.config.allows(r.RemoteAddr)
+	// Only the trusted proxy can name another client; other headers are ignored.
+	ip, valid := s.clientIP(r)
+	return valid && s.access.config.allowsIP(ip)
 }
 func (s *HTTPServer) panelAccess(w http.ResponseWriter, r *http.Request) {
 	s.access.RLock()
@@ -139,7 +139,8 @@ func (s *HTTPServer) updatePanelAccess(w http.ResponseWriter, r *http.Request) {
 	defer s.access.Unlock()
 	s.access.generation++
 	gen := s.access.generation
-	if s.mode != "demo" && !p.allows(r.RemoteAddr) {
+	ip, valid := s.clientIP(r)
+	if s.mode != "demo" && !(valid && p.allowsIP(ip)) {
 		// Never persist a policy which excludes the caller. A second allowed session can commit it.
 		if s.access.fallback == nil {
 			previous := s.access.config
@@ -167,6 +168,6 @@ func (s *HTTPServer) updatePanelAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	s.access.config = p
 	s.access.fallback = nil
-	s.service.Event("warning", "auth.access", "Panel access policy changed")
+	s.service.EventFrom(s.source(r), "warning", "auth.access", "Panel access policy changed")
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
