@@ -81,10 +81,17 @@ jobs:
           npm run build
           npm run test:i18n
           npm run test:client-address
+          npm run test:live-data
+          # The committed interface is embedded by plain `go build`.
+          git diff --exit-code -- internal/web/dist
       - name: Backend and concurrency tests
         run: |
           go test -race ./... -count=1
           go vet ./...
+          test -z "$(gofmt -l cmd internal)"
+          go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
+      - name: Interface tests in a real browser
+        run: npm run test:ui
       - name: Cross-compile Linux applications
         env:
           APP_VERSION: ${{ steps.version.outputs.version }}
@@ -96,13 +103,7 @@ jobs:
           done
       - name: Installer tests with isolated files and mock services
         run: |
-          bash -n scripts/install.sh
-          bash -n scripts/install-linux.sh
-          bash -n scripts/panel-output.sh
-          bash -n scripts/update-check.sh
-          bash -n scripts/dependencies.sh
-          bash -n tests/lifecycle-linux-test.sh
-          bash -n tests/download-previous-release.sh
+          shellcheck -x -P SCRIPTDIR -S warning scripts/*.sh tests/*.sh
           python3 -c "import ast, pathlib; ast.parse(pathlib.Path('tests/lifecycle-api.py').read_text())"
           bash tests/dependencies-test.sh
           bash tests/install-test.sh

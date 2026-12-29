@@ -5,7 +5,6 @@ wgs_message() { printf '%s\n' "$*"; }
 wgs_fail() { printf 'Error: %s\n' "$*" >&2; return 1; }
 wgs_distribution() {
   local id=$1 version=$2 name=$3
-  WGS_DISTRO=$id
   WGS_MAJOR=${version%%.*}
   case $id in
     debian|ubuntu) WGS_FAMILY=debian; WGS_MANAGER=apt-get; WGS_IP_PACKAGE=iproute2 ;;
@@ -107,7 +106,7 @@ wgs_dependencies() {
   wgs_ca_available || { wgs_fail 'The system CA certificate bundle is missing after package setup.'; return 1; }
 }
 wgs_bootstrap_dependencies() {
-  local arg kernel= ID= VERSION_ID= NAME=
+  local arg kernel='' ID='' VERSION_ID='' NAME=''
   WGS_CHECK=0; WGS_DEPS=1; WGS_NETWORK=auto
   while (($#)); do
     arg=$1; shift

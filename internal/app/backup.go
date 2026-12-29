@@ -23,7 +23,7 @@ type vpnArchive struct {
 	Peers  []Peer
 }
 
-var badArchive = errors.New("Invalid VPN archive or passphrase")
+var errBadArchive = errors.New("Invalid VPN archive or passphrase")
 var safeID = regexp.MustCompile("^[A-Za-z0-9_-]{1,80}$")
 
 func backupCipher(secret string, salt []byte) (cipher.AEAD, error) {
@@ -56,36 +56,36 @@ func (a vpnArchive) encode(secret string) (string, error) {
 func readArchive(raw, secret string) (vpnArchive, error) {
 	var a vpnArchive
 	if !strings.HasPrefix(raw, archiveHeader) || len(raw) > 23<<20 || len(secret) > 1024 {
-		return a, badArchive
+		return a, errBadArchive
 	}
 	buf, err := base64.StdEncoding.DecodeString(raw[len(archiveHeader):])
 	if err != nil || len(buf) < 44 {
-		return a, badArchive
+		return a, errBadArchive
 	}
 	g, err := backupCipher(secret, buf[:16])
 	if err != nil {
-		return a, badArchive
+		return a, errBadArchive
 	}
 	data, err := g.Open(nil, buf[16:28], buf[28:], []byte(archiveHeader))
 	if err != nil || json.Unmarshal(data, &a) != nil || a.Server.Validate() != nil || len(a.Peers) > 1024 {
-		return a, badArchive
+		return a, errBadArchive
 	}
 	keys := map[string]bool{a.Server.PublicKey: true}
 	ids := map[string]bool{}
 	for i, p := range a.Peers {
 		if !safeID.MatchString(p.ID) || ids[p.ID] || !validName(p.Name) || p.Group != "" && !validName(p.Group) || !validKey(p.PublicKey) || keys[p.PublicKey] || p.PresharedKey != "" && !validKey(p.PresharedKey) || p.Keepalive < 0 || p.Keepalive > 65535 || validateCIDRs(p.Address) != nil || strings.ContainsAny(p.Address+p.PublicKey+p.PresharedKey+p.PrivateKey, "\r\n") {
-			return a, badArchive
+			return a, errBadArchive
 		}
 		if p.PrivateKey != "" {
 			pub, e := publicFromPrivate(p.PrivateKey)
 			if e != nil || pub != p.PublicKey {
-				return a, badArchive
+				return a, errBadArchive
 			}
 		}
 		if p.ClientConfig != nil {
 			opts := CreatePeerOptions{ClientConfigOptions: *p.ClientConfig}
 			if _, e := opts.validate(a.Server, nil); e != nil {
-				return a, badArchive
+				return a, errBadArchive
 			}
 		}
 		keys[p.PublicKey] = true
@@ -99,7 +99,7 @@ func readArchive(raw, secret string) (vpnArchive, error) {
 		}
 	}
 	if _, _, e := parseImport(serverConfig(a.Server, a.Peers, true), a.Server.Interface); e != nil {
-		return a, badArchive
+		return a, errBadArchive
 	}
 	return a, nil
 }

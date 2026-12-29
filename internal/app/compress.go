@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io/fs"
-	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -29,7 +28,7 @@ func loadAssets(files fs.FS) (map[string]asset, error) {
 		return nil, err
 	}
 	for _, name := range names {
-		contentType := mime.TypeByExtension(path.Ext(name))
+		var contentType string
 		switch path.Ext(name) {
 		case ".html":
 			contentType = "text/html; charset=utf-8"

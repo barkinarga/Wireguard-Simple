@@ -4,7 +4,9 @@ set -euo pipefail
 # Resolve the sibling module without dirname, which may not be installed yet.
 wgs_script_dir=${BASH_SOURCE[0]%/*}
 if [[ $wgs_script_dir == "${BASH_SOURCE[0]}" ]]; then wgs_script_dir=.; fi
+# shellcheck source=dependencies.sh
 source "$wgs_script_dir/dependencies.sh"
+# shellcheck source=panel-output.sh
 source "$wgs_script_dir/panel-output.sh"
 
 WGS_BIN_DIR=/usr/local/bin
@@ -25,7 +27,6 @@ WGS_WAS_ENABLED=0
 WGS_UNIT_EXISTED=0
 WGS_BINARY_EXISTED=0
 WGS_START_ATTEMPTED=0
-WGS_DISTRO=
 WGS_FAMILY=
 WGS_MANAGER=
 WGS_IP_PACKAGE=
@@ -100,7 +101,7 @@ wgs_platform() {
     wgs_fail 'Do not run this installer on WSL; use the target Linux server'; return 1
   fi
   [[ -f /etc/os-release ]] || { wgs_fail 'Could not determine the Linux distribution'; return 1; }
-  local ID= VERSION_ID= NAME=
+  local ID='' VERSION_ID='' NAME=''
   source /etc/os-release
   wgs_distribution "$ID" "$VERSION_ID" "$NAME" || return 1
   if [[ -e /run/ostree-booted ]]; then wgs_fail 'Immutable/ostree systems require a separate deployment method'; return 1; fi
@@ -209,10 +210,10 @@ wgs_configure_firewall() {
   fi
 }
 wgs_ready() {
-  local attempt command_line port=8787
+  local command_line port=8787
   command_line=$(systemctl show --property=ExecStart --value wgsimple.service 2>/dev/null) || command_line=
   if [[ $command_line =~ --listen[=[:space:]]+[^[:space:]\;]*:([0-9]{1,5})([[:space:]\;]|$) ]]; then port=${BASH_REMATCH[1]}; fi
-  for attempt in {1..20}; do
+  for _ in {1..20}; do
     if systemctl is-active --quiet wgsimple.service; then
       # Only a loopback health probe skips verification, never a download/login.
       if curl --noproxy '*' --insecure --fail --silent --max-time 2 https://127.0.0.1:$port/healthz >/dev/null 2>&1 || \
