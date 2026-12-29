@@ -90,7 +90,7 @@ function render(): string {
     <div class="columns">
       <div>
         ${trafficPanel()}
-        <section class="panel">
+        <section class="panel clients">
           <header class="panel-head"><div><h2>${t('Clients')} <span class="count">${peers.length}</span></h2><p>${t('Devices on your network and their status')}</p></div><a class="text-btn" href="#peers">${t('View all')}</a></header>
           ${peers.length ? clientTable(peers.slice(0, 5)) : empty('devices', t('Create your first connection'), t('Add a client, download its configuration, and connect.'), button('add-client', t('Add client'), 'plus', 'primary'))}
           <p class="panel-note">${icon('info')}${t('Activity is estimated from the latest handshake.')}</p>

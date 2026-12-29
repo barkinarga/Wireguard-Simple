@@ -120,7 +120,7 @@ page('peers', {
     for (const id of selected) if (!known.has(id)) selected.delete(id);
     return `${pageHead(t('Clients'), t('Add devices, manage access, and monitor connection status.'),
         `<span id="selection"></span>${button('import', t('Import'), 'upload')}${button('add-client', t('Add client'), 'plus', 'primary')}`)}
-      <section class="panel">
+      <section class="panel clients">
         ${toolbar()}
         <div id="client-list">${clientList()}</div>
         <p class="panel-note">${icon('info')}${t('Handshake activity is an estimate. Counters can reset when the interface is recreated.')}</p>

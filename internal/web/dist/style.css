@@ -192,6 +192,7 @@ main > .notice { margin-bottom: var(--gap); }
 .columns > *, #storage-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; overflow: clip; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px; }
+aside .panel-head { flex-wrap: wrap; }
 .panel-head p { color: var(--muted); margin-top: 4px; }
 .panel-head > :is(code, .text-btn) { flex: none; }
 .panel-note { display: flex; gap: 8px; padding: 13px 24px; background: var(--surface-2); border-top: 1px solid var(--line); }
@@ -273,6 +274,7 @@ table { width: 100%; border-collapse: collapse; }
 th { padding: 6px 12px; text-align: start; font-size: var(--small); font-weight: 600; color: var(--muted); background: var(--surface-2); border-block: 1px solid var(--line); height: 45px; }
 td { padding: 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 tbody tr:last-child td { border-bottom: 0; }
+.clients { container-type: inline-size; overflow: auto clip; }
 .client-table th:first-child { width: 36%; }
 .managed tbody tr:hover { background: var(--surface-2); }
 :is(th, td):first-child { padding-inline-start: 24px; }
@@ -280,7 +282,7 @@ tbody tr:last-child td { border-bottom: 0; }
 td small { display: block; }
 .select-all { display: inline-flex; gap: 10px; margin-inline-end: 10px; vertical-align: middle; }
 th { white-space: nowrap; }
-.sort { display: inline-flex; vertical-align: middle; align-items: center; gap: 5px; min-height: 32px; font-weight: 600; }
+.sort { display: inline-flex; vertical-align: middle; align-items: center; gap: 5px; min-height: 32px; font-weight: 600; text-align: start; }
 .sort .icon { width: 14px; height: 14px; }
 .sort:hover, [aria-sort] .sort { color: var(--green); }
 [aria-sort=ascending] .sort .icon path, [aria-sort=descending] .sort .icon path { stroke-width: 2.6; }
@@ -422,15 +424,33 @@ dialog code + .split-buttons { margin-top: 20px; }
   .tabs { width: 100%; }
   .tabs button { padding-inline: 8px; font-size: var(--small); }
   .toolbar select { flex: 1 1 140px; max-width: none; }
-  #client-sort { display: block; }
   .search { flex: 1 1 100%; }
   .search kbd { display: none; }
 
-  /* Each client becomes a card, so no action is off screen. */
+  dialog { padding: 20px; }
+  .form .dialog-head { padding: 18px 20px 14px; }
+  .dialog-body { padding: 18px 20px 22px; }
+  .form .dialog-actions { padding: 14px 20px; }
+  .dialog-actions .btn { flex: 1; }
+  .auth-page { grid-template-columns: minmax(0, 1fr); }
+  .auth-story { display: none; }
+  .auth-main { min-height: 100dvh; }
+}
+
+/* The client list follows the width of its panel, not of the window. */
+@container (660px < width <= 800px) {
+  .client-table th { white-space: normal; }
+  .client-table :is(th, td) { padding-inline: 8px; }
+  .client-table :is(th, td):first-child { padding-inline-start: 18px; }
+  .managed .symbol { display: none; }
+}
+/* Below that each client becomes a card, so no action is off screen. */
+@container (width <= 660px) {
+  #client-sort { display: block; }
   .client-table, .client-table :is(tbody, thead) { display: block; }
   .client-table thead tr { display: block; }
   .client-table th, .managed th .sort { display: none; }
-  .managed th:first-child { display: flex; align-items: center; padding-inline: 18px; }
+  .managed th:first-child { display: flex; align-items: center; width: auto; padding-inline: 18px; }
   .client-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--line); }
   .client-table thead tr { display: block; padding: 0; border: 0; }
   .client-table tbody tr:last-child { border-bottom: 0; }
@@ -443,15 +463,6 @@ dialog code + .split-buttons { margin-top: 20px; }
   .row-actions .icon-btn { flex: 1; border: 1px solid var(--line-strong); color: var(--ink); }
   .row-actions .icon-btn:disabled { color: var(--muted); background: var(--disabled); }
   .select-all .sr-only { position: static; width: auto; height: auto; clip-path: none; }
-
-  dialog { padding: 20px; }
-  .form .dialog-head { padding: 18px 20px 14px; }
-  .dialog-body { padding: 18px 20px 22px; }
-  .form .dialog-actions { padding: 14px 20px; }
-  .dialog-actions .btn { flex: 1; }
-  .auth-page { grid-template-columns: minmax(0, 1fr); }
-  .auth-story { display: none; }
-  .auth-main { min-height: 100dvh; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

@@ -90,7 +90,7 @@
     ${i.some(s=>s!==te)?`<select id="client-group" aria-label="${o(t("Group"))}"><option value="">${t("All groups")}</option>${i.map(s=>`<option value="${o(s===te?"-":"="+s)}" ${y.group===s?"selected":""}>${s===te?t("No group"):o(s)}</option>`).join("")}</select>`:""}
     <label class="search">${u("search")}<input id="client-search" type="search" placeholder="${o(t("Search name or IP address…"))}" aria-label="${o(t("Search clients"))}" value="${o(y.query)}"/><kbd>/</kbd></label>
   </div>`}var $a=()=>I.size?g("selection",`${t("Selected")} (${I.size})`):"";function Xe(){let e=document.querySelector("#selection");e&&(e.innerHTML=$a());let a=document.querySelector("#select-all");if(!a)return;let i=je(),n=i.filter(r=>I.has(r.id)).length;a.checked=n>0&&n===i.length,a.indeterminate=n>0&&n<i.length}function Yt(){document.querySelector("#client-list").innerHTML=Ft(),Xe()}z("peers",{render:()=>{let e=new Set(d.state.peers.map(a=>a.id));for(let a of I)e.has(a)||I.delete(a);return`${V(t("Clients"),t("Add devices, manage access, and monitor connection status."),`<span id="selection"></span>${g("import",t("Import"),"upload")}${g("add-client",t("Add client"),"plus","primary")}`)}
-      <section class="panel">
+      <section class="panel clients">
         ${Ma()}
         <div id="client-list">${Ft()}</div>
         <p class="panel-note">${u("info")}${t("Handshake activity is an estimate. Counters can reset when the interface is recreated.")}</p>
@@ -257,7 +257,7 @@
     <div class="columns">
       <div>
         ${qa()}
-        <section class="panel">
+        <section class="panel clients">
           <header class="panel-head"><div><h2>${t("Clients")} <span class="count">${e.length}</span></h2><p>${t("Devices on your network and their status")}</p></div><a class="text-btn" href="#peers">${t("View all")}</a></header>
           ${e.length?Ye(e.slice(0,5)):j("devices",t("Create your first connection"),t("Add a client, download its configuration, and connect."),g("add-client",t("Add client"),"plus","primary"))}
           <p class="panel-note">${u("info")}${t("Activity is estimated from the latest handshake.")}</p>

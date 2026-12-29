@@ -108,15 +108,16 @@ function lowContrast() {
   }
   return [...new Set(failures)];
 }
-// Nothing may be cut off at the sides.
+// Nothing may be cut off at the sides, neither by the page nor by its panel.
 function overflowing() {
   const width = document.documentElement.clientWidth, problems = [];
   if (document.documentElement.scrollWidth > width) problems.push('page scrolls sideways: ' + document.documentElement.scrollWidth);
   const root = document.querySelector('dialog[open]') ?? document.querySelector('.main-wrap, .auth-page');
   for (const el of root.querySelectorAll('button, a, input, select, textarea, h1, h2, h3, strong, .panel, .badge')) {
     if (!el.checkVisibility() || el.closest('.sr-only')) continue;
-    const box = el.getBoundingClientRect();
-    if (box.width && (box.left < -1 || box.right > width + 1)) problems.push(`${el.tagName} ${el.className} ${el.textContent.trim().slice(0, 30)}: ${Math.round(box.left)}–${Math.round(box.right)}`);
+    const box = el.getBoundingClientRect(), panel = el.parentElement.closest('.panel, .stats')?.getBoundingClientRect();
+    const [left, right] = [Math.max(0, panel?.left ?? 0), Math.min(width, panel?.right ?? width)];
+    if (box.width && (box.left < left - 1 || box.right > right + 1)) problems.push(`${el.tagName} ${el.className} ${el.textContent.trim().slice(0, 30)}: ${Math.round(box.left)}–${Math.round(box.right)}`);
   }
   return problems;
 }
@@ -183,11 +184,13 @@ describe('demo console', { concurrency: 6 }, () => {
     });
   }
 
-  for (const language of ['en', 'de', 'ar']) {
-    test(`everything fits on a phone and a small laptop (${language})`, async t => {
+  // System fonts differ in width by more than a tenth; wide letters stand in for them.
+  for (const [language, spacing] of [['en', ''], ['de', ''], ['ar', ''], ['de', '.06em']]) {
+    test(`everything fits from a phone to a laptop (${language}${spacing && ', wide font'})`, async t => {
       const page = await open(t, '', { ...phone, language });
+      await page.evaluate(spacing => { document.documentElement.style.letterSpacing = spacing; }, spacing);
       const found = {};
-      for (const width of [390, 1024]) {
+      for (const width of [390, 768, 1024, 1366]) {
         await page.setViewportSize({ width, height: 844 });
         for (const name of ['overview', 'peers', 'activity', 'storage', 'settings']) {
           await page.evaluate(name => { location.hash = name; }, name);

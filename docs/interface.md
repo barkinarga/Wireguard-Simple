@@ -29,7 +29,8 @@ the chosen period and reduced to at most 360 points by the server.
 `ui/style.css` is the only stylesheet. Colours are custom properties at the top
 of the file, once for the light and once for the dark theme. Components use
 logical properties (`margin-inline-start`), so Arabic needs no separate rules.
-Below 760px the menu becomes a drawer and each client becomes a card.
+Below 760px the menu becomes a drawer. The client list follows the width of its
+panel instead: below 660px each client becomes a card.
 
 The content security policy does not allow inline styles or scripts.
 
