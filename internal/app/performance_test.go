@@ -285,3 +285,30 @@ func TestSnapshotResponseTimeStaysLowWithManyClients(t *testing.T) {
 		t.Fatal("unchanged clients sent again", w.Body.Len())
 	}
 }
+
+// Rates need two readings, so a restart must not show up as a drop to zero.
+func TestFirstReadingIsNotASample(t *testing.T) {
+	store, _, _ := fixture(t, "live")
+	settings, err := store.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.HistoryEnabled = true
+	if err = store.SaveSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewService(store, &scriptedEngine{}, "live", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want := range 2 {
+		stored, err := store.History(time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if live := len(service.Snapshot().Points); live != want || len(stored) != want {
+			t.Fatal("samples after reading", want+1, live, len(stored))
+		}
+		service.Collect(context.Background())
+	}
+}

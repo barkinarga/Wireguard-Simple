@@ -22,6 +22,8 @@ type CreatePeerOptions struct {
 	Address      string `json:"address,omitempty"`
 	PrivateKey   string `json:"privateKey,omitempty"`
 	PresharedKey string `json:"presharedKey,omitempty"`
+	Group        string `json:"-"`
+	Quota        uint64 `json:"-"`
 }
 
 func (o ClientConfigOptions) server(s Server) Server {

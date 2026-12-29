@@ -259,12 +259,18 @@ func (s *HTTPServer) networkDefaults(w http.ResponseWriter, r *http.Request) {
 func (s *HTTPServer) createPeer(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Name      string             `json:"name"`
+		Group     string             `json:"group"`
+		Quota     uint64             `json:"quota"`
 		ExpiresAt *time.Time         `json:"expiresAt"`
 		Options   *CreatePeerOptions `json:"options"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
+	if input.Options == nil {
+		input.Options = &CreatePeerOptions{}
+	}
+	input.Options.Group, input.Options.Quota = strings.TrimSpace(input.Group), input.Quota
 	p, err := s.service.CreatePeerWithOptions(r.Context(), strings.TrimSpace(input.Name), input.ExpiresAt, input.Options)
 	if err != nil {
 		apiError(w, 400, err.Error())

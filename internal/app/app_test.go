@@ -558,3 +558,28 @@ func TestLiveInterfaceAddressAndMTUValidation(t *testing.T) {
 		t.Fatal("missing interface accepted")
 	}
 }
+
+func TestNewClientGroupAndQuota(t *testing.T) {
+	store, _, server := fixture(t, "demo")
+	h := server.Handler()
+	c, csrf := demoLogin(t, h)
+	add := func(name, group string, quota uint64) int {
+		return request(h, "POST", "/api/peers", map[string]any{"name": name, "group": group, "quota": quota}, c, csrf).Code
+	}
+	if code := add("Tablet", " Family ", 5<<30); code != 201 {
+		t.Fatal(code)
+	}
+	peers, err := store.Peers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := peers[len(peers)-1]; p.Group != "Family" || p.Quota != 5<<30 {
+		t.Fatalf("group %q, quota %d", p.Group, p.Quota)
+	}
+	if code := add("Bad group", strings.Repeat("x", 65), 0); code != 400 {
+		t.Fatal("long group", code)
+	}
+	if code := add("Bad quota", "", 1<<51); code != 400 {
+		t.Fatal("huge quota", code)
+	}
+}

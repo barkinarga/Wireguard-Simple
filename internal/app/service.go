@@ -241,6 +241,8 @@ func (s *Service) Collect(ctx context.Context) {
 	views := []PeerView{}
 	point := Point{Time: now}
 	dt := now.Sub(s.lastPoll).Seconds()
+	// Rates need an earlier reading; the first one after a start has none.
+	measured := !s.lastPoll.IsZero()
 	for _, p := range peers {
 		v := PeerView{Group: p.Group, Quota: p.Quota, QuotaPaused: p.QuotaPaused, Usage: p.Usage, Options: p.ClientConfig, ID: p.ID, Name: p.Name, Address: p.Address, PublicKey: p.PublicKey, Enabled: p.Enabled, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, HasConfig: p.PrivateKey != "", Status: "idle"}
 		if !p.Enabled {
@@ -258,7 +260,7 @@ func (s *Service) Collect(ctx context.Context) {
 				v.Status = "active"
 				point.Active++
 			}
-			if prev, ok := s.previous[p.PublicKey]; ok && dt > 0 && !s.lastPoll.IsZero() {
+			if prev, ok := s.previous[p.PublicKey]; ok && dt > 0 && measured {
 				v.RxRate = counterRate(prev.Rx, r.Rx, dt)
 				v.TxRate = counterRate(prev.Tx, r.Tx, dt)
 			}
@@ -279,7 +281,7 @@ func (s *Service) Collect(ctx context.Context) {
 		cpu = math.Max(0, math.Min(100, cpu))
 	}
 	s.lastIdle, s.lastTotal = idle, ticks
-	if cfg.HistoryEnabled && (s.lastPersist.IsZero() || now.Sub(s.lastPersist) >= time.Duration(cfg.SampleSeconds)*time.Second) {
+	if measured && cfg.HistoryEnabled && (s.lastPersist.IsZero() || now.Sub(s.lastPersist) >= time.Duration(cfg.SampleSeconds)*time.Second) {
 		if err = s.store.Record(cfg, "sample", HistorySample{Point: point}); err != nil {
 			s.setHistoryError(err.Error())
 		} else {
@@ -303,7 +305,9 @@ func (s *Service) Collect(ctx context.Context) {
 	if s.historyErr != "" {
 		warnings = append(warnings, s.historyErr)
 	}
-	s.points = append(s.points, point)
+	if measured {
+		s.points = append(s.points, point)
+	}
 	if len(s.points) > maxPoints {
 		s.points = s.points[len(s.points)-maxPoints:]
 	}
@@ -362,6 +366,9 @@ func (s *Service) CreatePeerWithOptions(ctx context.Context, name string, expire
 	if options == nil {
 		options = &CreatePeerOptions{}
 	}
+	if !validGroupAndQuota(options.Group, options.Quota) {
+		return PeerView{}, errors.New("Invalid client name, group or quota")
+	}
 	address, err := options.validate(server, peers)
 	if err != nil {
 		return PeerView{}, err
@@ -393,14 +400,14 @@ func (s *Service) CreatePeerWithOptions(ctx context.Context, name string, expire
 	if options.PresharedKey != "" {
 		pskText = options.PresharedKey
 	}
-	p := Peer{ID: token(12), Name: name, Address: address, PrivateKey: priv, PublicKey: pub, PresharedKey: pskText, Enabled: true, CreatedAt: time.Now().UTC(), ExpiresAt: expires}
+	p := Peer{ID: token(12), Name: name, Group: options.Group, Quota: options.Quota, Address: address, PrivateKey: priv, PublicKey: pub, PresharedKey: pskText, Enabled: true, CreatedAt: time.Now().UTC(), ExpiresAt: expires}
 	config := options.ClientConfigOptions
 	p.ClientConfig = &config
 	next := append(append([]Peer{}, peers...), p)
 	if err = s.applyControl(ctx, server, peers, server, next); err != nil {
 		return PeerView{}, err
 	}
-	return PeerView{ID: p.ID, Name: p.Name, Address: p.Address, PublicKey: p.PublicKey, Enabled: true, HasConfig: true, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, Status: "idle"}, nil
+	return PeerView{ID: p.ID, Name: p.Name, Group: p.Group, Quota: p.Quota, Address: p.Address, PublicKey: p.PublicKey, Enabled: true, HasConfig: true, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, Status: "idle"}, nil
 }
 func allocateIP(server Server, peers []Peer) (string, error) {
 	prefix, err := netip.ParsePrefix(server.Address)

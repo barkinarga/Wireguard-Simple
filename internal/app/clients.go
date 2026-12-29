@@ -63,6 +63,10 @@ func (u *Usage) add(now time.Time, r RuntimePeer, online bool) {
 	u.Rx = r.Rx
 	u.Tx = r.Tx
 }
+func validGroupAndQuota(group string, quota uint64) bool {
+	return (group == "" || validName(group)) && quota <= 1<<50
+}
+
 func (p Peer) exceeded(now time.Time) bool {
 	return p.Quota > 0 && p.Usage.Month == now.UTC().Format("2006-01") && p.Usage.Monthly >= p.Quota
 }
@@ -213,7 +217,7 @@ func (s *Service) changeClients(ctx context.Context, c ClientChange) error {
 			case "edit":
 				c.Name = strings.TrimSpace(c.Name)
 				c.Group = strings.TrimSpace(c.Group)
-				if !validName(c.Name) || (c.Group != "" && !validName(c.Group)) || c.Quota > 1<<50 {
+				if !validName(c.Name) || !validGroupAndQuota(c.Group, c.Quota) {
 					return errors.New("Invalid client name, group or quota")
 				}
 				for _, q := range old {
