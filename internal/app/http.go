@@ -2,18 +2,16 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,13 +25,17 @@ type HTTPServer struct {
 	store                         *Store
 	auth                          *Auth
 	mode, setupToken, origin      string
-	files                         fs.FS
+	assets                        map[string]asset
 	access                        panelPolicy
 	trustedProxy                  netip.Addr
 }
 
 func NewHTTP(service *Service, files fs.FS, origin string, secure bool, trustedProxy netip.Addr) (*HTTPServer, error) {
-	s := &HTTPServer{service: service, store: service.store, auth: NewAuth(secure), mode: service.mode, origin: origin, files: files, trustedProxy: trustedProxy.Unmap()}
+	assets, err := loadAssets(files)
+	if err != nil {
+		return nil, err
+	}
+	s := &HTTPServer{service: service, store: service.store, auth: NewAuth(secure), mode: service.mode, origin: origin, assets: assets, trustedProxy: trustedProxy.Unmap()}
 	security, err := s.store.policy()
 	if err != nil {
 		return nil, err
@@ -131,14 +133,7 @@ func (s *HTTPServer) Handler() http.Handler {
 		}
 		jsonResponse(w, 200, map[string]string{"status": "ok"})
 	})
-	static := http.FileServerFS(s.files)
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" && r.URL.Path != "/app.js" && r.URL.Path != "/style.css" && r.URL.Path != "/design-v2.css" && r.URL.Path != "/favicon.svg" {
-			http.NotFound(w, r)
-			return
-		}
-		static.ServeHTTP(w, r)
-	})
+	mux.HandleFunc("GET /", s.static)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -251,7 +246,7 @@ func (s *HTTPServer) logout(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 func (s *HTTPServer) snapshot(w http.ResponseWriter, r *http.Request) {
-	jsonResponse(w, 200, s.service.Snapshot())
+	compressedJSON(w, r, s.service.SnapshotSince(r.URL.Query().Get("since")))
 }
 func (s *HTTPServer) networkDefaults(w http.ResponseWriter, r *http.Request) {
 	server, err := s.store.Server()
@@ -454,12 +449,19 @@ func (s *HTTPServer) history(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "Persistent traffic history is off")
 		return
 	}
-	points, err := s.store.History(360)
+	hours := 6
+	if v := r.URL.Query().Get("hours"); v != "" {
+		if hours, err = strconv.Atoi(v); err != nil || hours < 1 || hours > 720 {
+			apiError(w, 400, "Choose a period between 1 hour and 30 days")
+			return
+		}
+	}
+	points, err := s.store.History(time.Duration(hours) * time.Hour)
 	if err != nil {
 		apiError(w, 500, "Could not read history")
 		return
 	}
-	jsonResponse(w, 200, points)
+	compressedJSON(w, r, points)
 }
 func (s *HTTPServer) password(w http.ResponseWriter, r *http.Request) {
 	if s.mode == "demo" {
@@ -505,47 +507,6 @@ func (s *HTTPServer) password(w http.ResponseWriter, r *http.Request) {
 	s.service.EventFrom(s.source(r), "warning", "auth.password", "Password changed; all sessions signed out")
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
-func (s *HTTPServer) metrics(w http.ResponseWriter, r *http.Request) {
-	cfg, err := s.store.Settings()
-	if err != nil || !cfg.MetricsEnabled {
-		http.NotFound(w, r)
-		return
-	}
-	_, ok := s.auth.get(r)
-	if !ok {
-		raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		digest := sha256.Sum256([]byte(raw))
-		expected := s.store.MetricsHash()
-		if len(raw) < 32 || len(raw) > 128 || expected == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(hex.EncodeToString(digest[:]))) != 1 {
-			apiError(w, 401, "Metrics access token required")
-			return
-		}
-	}
-	v := s.service.Snapshot()
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	fmt.Fprintf(w, "# TYPE wgs_peers gauge\nwgs_peers %d\n# TYPE wgs_memory_bytes gauge\nwgs_memory_bytes %d\n", len(v.Peers), v.Resources.AppMemory)
-	_, _ = io.WriteString(w, "# TYPE wgs_peer_receive_bytes counter\n# TYPE wgs_peer_transmit_bytes counter\n")
-	for _, p := range v.Peers {
-		fmt.Fprintf(w, "wgs_peer_receive_bytes{id=%q} %d\nwgs_peer_transmit_bytes{id=%q} %d\n", p.ID, p.RxBytes, p.ID, p.TxBytes)
-	}
-}
-
-func (s *HTTPServer) metricsToken(w http.ResponseWriter, r *http.Request) {
-	cfg, err := s.store.Settings()
-	if err != nil || !cfg.MetricsEnabled {
-		apiError(w, 409, "Enable and save metrics first")
-		return
-	}
-	raw := token(32)
-	hash := sha256.Sum256([]byte(raw))
-	if err = s.store.SetMetricsHash(hex.EncodeToString(hash[:])); err != nil {
-		apiError(w, 500, "Could not save access token")
-		return
-	}
-	s.service.Event("info", "metrics.token", "Read-only metrics token rotated")
-	jsonResponse(w, 201, map[string]string{"token": raw})
-}
-
 func Serve(ctx context.Context, handler http.Handler, listen, cert, key string) error {
 	loopback, err := LoopbackListener(listen)
 	if err != nil {

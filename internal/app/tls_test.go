@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -161,7 +162,7 @@ func TestPanelTLSMigratesLegacyEd25519Identity(t *testing.T) {
 }
 
 func TestServeHTTPSSetupLoginAndPlaintextRejection(t *testing.T) {
-	_, service, base := fixture(t, "live")
+	_, service, _ := fixture(t, "live")
 	cert, key, err := PanelTLS("0.0.0.0:8787", "", t.TempDir(), "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +180,7 @@ func TestServeHTTPSSetupLoginAndPlaintextRejection(t *testing.T) {
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: time.Second}
-	handler, err := NewHTTP(service, base.files, "", cert != "", netip.Addr{})
+	handler, err := NewHTTP(service, fstest.MapFS{"index.html": {Data: []byte("hello")}}, "", cert != "", netip.Addr{})
 	if err != nil {
 		t.Fatal(err)
 	}

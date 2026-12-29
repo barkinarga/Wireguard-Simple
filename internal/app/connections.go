@@ -195,7 +195,7 @@ func (s *HTTPServer) connections(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "Could not read history")
 		return
 	}
-	jsonResponse(w, 200, rows)
+	compressedJSON(w, r, rows)
 }
 
 func (s *Store) connections(ctx context.Context, cfg Settings, peer string, since, until time.Time) ([]connection, error) {

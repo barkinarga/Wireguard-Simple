@@ -34,6 +34,7 @@ type Service struct {
 	wake                            chan struct{}
 	lastCleanup, lastCheckpoint     time.Time
 	pendingUsage                    map[string]Usage
+	revision                        revisions
 	Log                             io.Writer // receives warnings and sign-ins; nil discards them
 }
 
@@ -58,7 +59,7 @@ func NewService(store *Store, engine Engine, mode, version string) (*Service, er
 		}
 	}
 	if cfg, err := store.Settings(); err == nil && cfg.AuditEnabled {
-		s.events, _ = store.Audits(200)
+		s.events, _ = store.Audits(maxEvents)
 	}
 	peers, err := store.Peers()
 	if err != nil {
@@ -134,21 +135,6 @@ func (s *Service) Run(ctx context.Context) {
 		}
 	}
 }
-func (s *Service) Snapshot() Snapshot {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if time.Since(s.lastView) > 15*time.Second {
-		select {
-		case s.wake <- struct{}{}:
-		default:
-		}
-	}
-	s.lastView = time.Now()
-	v := s.snapshot
-	v.Points = append([]Point{}, s.points...)
-	v.Events = append([]Event{}, s.events...)
-	return v
-}
 func (s *Service) Event(level, action, detail string) { s.EventFrom("", level, action, detail) }
 
 // EventFrom also names the client address. Such events and all warnings are
@@ -156,6 +142,8 @@ func (s *Service) Event(level, action, detail string) { s.EventFrom("", level, a
 func (s *Service) EventFrom(source, level, action, detail string) {
 	e := Event{ID: token(10), Time: time.Now().UTC(), Level: level, Action: action, Detail: detail, Source: source}
 	s.mu.Lock()
+	s.revision.event++
+	e.number = s.revision.event
 	s.events = append(s.events, e)
 	s.trimEvents()
 	s.mu.Unlock()
@@ -186,8 +174,8 @@ func (s *Service) trimEvents() {
 		first := slices.IndexFunc(s.events, failure)
 		s.events = slices.Delete(s.events, first, first+1)
 	}
-	if len(s.events) > 200 {
-		s.events = s.events[len(s.events)-200:]
+	if len(s.events) > maxEvents {
+		s.events = s.events[len(s.events)-maxEvents:]
 	}
 }
 
@@ -292,11 +280,7 @@ func (s *Service) Collect(ctx context.Context) {
 	}
 	s.lastIdle, s.lastTotal = idle, ticks
 	if cfg.HistoryEnabled && (s.lastPersist.IsZero() || now.Sub(s.lastPersist) >= time.Duration(cfg.SampleSeconds)*time.Second) {
-		counters := make([]PeerSample, 0, len(views))
-		for _, v := range views {
-			counters = append(counters, PeerSample{ID: v.ID, Rx: v.RxBytes, Tx: v.TxBytes, Handshake: v.LastHandshake})
-		}
-		if err = s.store.Record(cfg, "sample", HistorySample{Point: point, Peers: counters}); err != nil {
+		if err = s.store.Record(cfg, "sample", HistorySample{Point: point}); err != nil {
 			s.setHistoryError(err.Error())
 		} else {
 			s.setHistoryError("")
@@ -320,9 +304,10 @@ func (s *Service) Collect(ctx context.Context) {
 		warnings = append(warnings, s.historyErr)
 	}
 	s.points = append(s.points, point)
-	if len(s.points) > 120 {
-		s.points = s.points[len(s.points)-120:]
+	if len(s.points) > maxPoints {
+		s.points = s.points[len(s.points)-maxPoints:]
 	}
+	s.setPeers(views)
 	s.snapshot = Snapshot{Mode: s.mode, Version: s.version, StartedAt: s.started, UpdatedAt: now, Server: publicServer(server), Settings: cfg, Peers: views, InterfaceUp: up, Warnings: warnings, HistoryPaused: s.historyErr != "", Resources: Resources{AppMemory: mem.Sys, Goroutines: runtime.NumGoroutine(), HostMemoryTotal: total, HostMemoryUsed: used, HostCPU: cpu, DiskFree: free, DiskTotal: diskTotal, ControlBytes: controlBytes, TelemetryBytes: teleBytes}}
 }
 func counterRate(before, after uint64, seconds float64) float64 {
