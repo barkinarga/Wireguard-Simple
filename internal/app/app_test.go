@@ -57,6 +57,14 @@ func request(h http.Handler, method, path string, body any, cookie *http.Cookie,
 	h.ServeHTTP(w, r)
 	return w
 }
+func newRequest(method, path, body string, cookie *http.Cookie, csrf string) (*http.Request, *httptest.ResponseRecorder) {
+	r := httptest.NewRequest(method, "http://127.0.0.1:8787"+path, strings.NewReader(body))
+	r.RemoteAddr = "127.0.0.1:20000"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-CSRF-Token", csrf)
+	r.AddCookie(cookie)
+	return r, httptest.NewRecorder()
+}
 func demoLogin(t *testing.T, h http.Handler) (*http.Cookie, string) {
 	t.Helper()
 	w := request(h, "GET", "/api/session", nil, nil, "")

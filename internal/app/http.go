@@ -306,7 +306,7 @@ func (s *HTTPServer) createPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.service.Event("info", "peer.create", "Client added: "+p.Name)
-	s.service.Collect(r.Context())
+	s.service.Refresh(r.Context())
 	jsonResponse(w, 201, p)
 }
 func (s *HTTPServer) changePeer(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +325,7 @@ func (s *HTTPServer) changePeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.service.Event("info", "peer.update", "Client access status changed")
-	s.service.Collect(r.Context())
+	s.service.Refresh(r.Context())
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 func (s *HTTPServer) deletePeer(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +334,7 @@ func (s *HTTPServer) deletePeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.service.Event("warning", "peer.delete", "Client deleted")
-	s.service.Collect(r.Context())
+	s.service.Refresh(r.Context())
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 func (s *HTTPServer) findPeer(id string) (Peer, error) {
@@ -367,7 +367,7 @@ func (s *HTTPServer) peerConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	s.service.Event("info", "peer.export", "Client configuration downloaded: "+p.Name)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="wireguard-`+p.ID+`.conf"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+configFilename(p)+`"`)
 	_, _ = io.WriteString(w, text)
 }
 func (s *HTTPServer) peerQR(w http.ResponseWriter, r *http.Request) {
@@ -405,7 +405,7 @@ func (s *HTTPServer) updateServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.service.Event("info", "server.update", "Server settings updated")
-	s.service.Collect(r.Context())
+	s.service.Refresh(r.Context())
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 func (s *HTTPServer) importConfig(w http.ResponseWriter, r *http.Request) {
@@ -426,7 +426,7 @@ func (s *HTTPServer) importConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.service.Event("warning", "server.import", "WireGuard configuration imported")
-	s.service.Collect(r.Context())
+	s.service.Refresh(r.Context())
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 func (s *HTTPServer) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -455,41 +455,15 @@ func (s *HTTPServer) updateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.service.Event("info", "settings.update", "Monitoring and retention preferences updated")
-	s.service.Collect(r.Context())
+	s.service.Refresh(r.Context())
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 func (s *HTTPServer) clearHistory(w http.ResponseWriter, r *http.Request) {
-	s.service.changeMu.Lock()
-	err := s.store.ClearTelemetry()
-	if err == nil {
-		s.service.observed = nil
-		var peers []Peer
-		var server Server
-		server, err = s.store.Server()
-		if err == nil {
-			peers, err = s.store.Peers()
-		}
-		if err == nil {
-			for i := range peers {
-				if peers[i].Quota == 0 {
-					peers[i].Usage = Usage{}
-				} else {
-					peers[i].Usage.Daily = 0
-					peers[i].Usage.Weekly = 0
-				}
-			}
-			err = s.store.SaveControl(server, peers)
-		}
-	}
-	s.service.changeMu.Unlock()
-	if err != nil {
+	if err := s.service.ClearHistory(); err != nil {
 		apiError(w, 500, "Could not clear history")
 		return
 	}
-	s.service.mu.Lock()
-	s.service.historyErr = ""
-	s.service.mu.Unlock()
-	s.service.Collect(r.Context())
+	s.service.Refresh(r.Context())
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 func (s *HTTPServer) history(w http.ResponseWriter, r *http.Request) {
@@ -603,17 +577,26 @@ func Serve(ctx context.Context, handler http.Handler, listen, cert, key string) 
 		return errors.New("Non-loopback listeners require HTTPS; TLS certificate and key must be supplied together")
 	}
 	srv := &http.Server{Addr: listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024}
+	stop := make(chan struct{})
+	stopped := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		select {
+		case <-ctx.Done():
+		case <-stop:
+		}
+		// Let a WireGuard change and its database write finish together.
+		shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
+		close(stopped)
 	}()
 	if cert != "" {
 		err = srv.ListenAndServeTLS(cert, key)
 	} else {
 		err = srv.ListenAndServe()
 	}
+	close(stop)
+	<-stopped
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

@@ -109,18 +109,29 @@ async function loadSnapshot(force: boolean): Promise<void> {
     if (alert && lastAlert && alert.id !== lastAlert) toast(serverMessage(alert.detail), true);
     lastAlert = alert?.id || 'initial';
     if (!document.querySelector('.shell')) shell();
-    const active = document.activeElement;
-    const editing = active instanceof Element && Boolean(active.closest('input,textarea,select,button,a,[tabindex]')?.closest('#main'));
+    // Buttons keep focus after a click or a closed dialog; only fields hold input.
+    const editing = Boolean(document.activeElement?.closest('#main input:not([type=checkbox]), #main textarea, #main select'));
     const selecting = Boolean(window.getSelection()?.toString());
     if (force || !modal.open && !editing && !selecting && performance.now() >= scrollIdleAt && ['overview', 'peers', 'activity'].includes(view)) {
       const left = Array.from(document.querySelectorAll('.table-scroll')).map(el => el.scrollLeft);
       const top = window.scrollY;
+      const focused = focusKey();
       renderMain();
+      if (focused) document.querySelector<HTMLElement>(focused)?.focus({ preventScroll: true });
       document.querySelectorAll('.table-scroll').forEach((el, i) => { el.scrollLeft = left[i] ?? 0; });
       window.scrollTo({ top, behavior: 'instant' });
     }
     updateChrome();
   } catch (error) { failures++; updateChrome(); if (force) throw error; }
+}
+// Keyboard users keep their place when the live view is redrawn.
+function focusKey(): string {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLElement) || !el.closest('#main')) return '';
+  if (el.id) return '#' + CSS.escape(el.id);
+  if (el.matches('.pick')) return `#main .pick[value="${CSS.escape((el as HTMLInputElement).value)}"]`;
+  const data = Object.entries(el.dataset)[0];
+  return data ? `#main [data-${data[0]}="${CSS.escape(data[1] ?? '')}"]` : '';
 }
 function navigate(next: View): void { view = next; query = ''; chartMode = 'live'; location.hash = next; renderMain(); updateChrome(); document.querySelector('.sidebar')?.classList.remove('mobile-open'); document.querySelector('#mobile-menu')?.setAttribute('aria-expanded','false'); window.scrollTo(0, 0); }
 
@@ -491,7 +502,7 @@ async function qrDialog(id: string): Promise<void> {
   modal.querySelector('#qr-done')!.addEventListener('click', closeDialog); modal.querySelector('#qr-download')!.addEventListener('click', () => action(() => downloadConfig(id)));
 }
 function download(blob: Blob, filename: string): void { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
-async function downloadConfig(id: string): Promise<void> { const response = await fetch(`/api/peers/${id}/config`, { credentials: 'same-origin' }); if (response.status === 401) { session.authenticated = false; renderAuth(); } if (!response.ok) { const error = await response.json(); throw new Error(serverMessage(error.error)); } download(await response.blob(), `wireguard-${id}.conf`); toast(t("Configuration downloaded")); }
+async function downloadConfig(id: string): Promise<void> { const response = await fetch(`/api/peers/${id}/config`, { credentials: 'same-origin' }); if (response.status === 401) { session.authenticated = false; renderAuth(); } if (!response.ok) { const error = await response.json(); throw new Error(serverMessage(error.error)); } const filename = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') ?? '')?.[1]; download(await response.blob(), filename ?? 'wireguard.conf'); toast(t("Configuration downloaded")); }
 function confirmDialog(title: string, text: string, label: string, fn: () => Promise<void>): void { openDialog(title, `<p class="modal-subtitle">${text}</p><div class="modal-actions"><button class="btn secondary" id="cancel-confirm">${t("Cancel")}</button><button class="btn danger" id="confirm-action">${label}</button></div>`); modal.querySelector('#cancel-confirm')!.addEventListener('click', closeDialog); modal.querySelector<HTMLButtonElement>('#confirm-action')!.addEventListener('click', event => { const button = event.currentTarget as HTMLButtonElement; button.disabled = true; void action(fn).finally(() => { button.disabled = false; }); }); }
 function importDialog(): void {
   openDialog(t("Import server configuration"), `<p class="modal-subtitle">${t("Review matching clients before import")}</p><form id="import-form"><label class="file-picker">${icon('upload')}<span>${t("Choose a .conf file")}</span><input id="import-file" type="file" accept=".conf,.txt"/></label><label class="textarea-label">${t("Server configuration")}<textarea name="config" rows="9" spellcheck="false" placeholder="[Interface]&#10;PrivateKey = …&#10;Address = 10.64.0.1/24&#10;ListenPort = 51820" required></textarea></label><label class="checkbox-row"><input type="checkbox" required/><span>${t("Keep matching keys and access limits")}</span></label><div class="modal-note">${icon('shield')}${t("Hooks and commands are rejected. Server files do not contain client private keys.")}</div><div class="modal-actions"><button class="btn secondary" type="button" id="import-cancel">${t("Cancel")}</button><button class="btn primary" type="submit">${t("Import")}</button></div></form>`, 'wide-modal');

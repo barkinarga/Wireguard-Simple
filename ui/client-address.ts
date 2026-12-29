@@ -21,36 +21,32 @@ export function normalizeClientAddress(raw: string): string {
   const value = raw.trim();
   return ipv4(value) !== null ? `${value}/32` : value;
 }
+// IPv6 addresses never collide with the IPv4 pool.
+function networks(peers: PeerAddress[]): Network[] {
+  return peers.flatMap(peer => peer.address.split(',')).map(raw => network(raw.trim())).filter(item => item !== null);
+}
 export function clientAddressPreview(server: string, peers: PeerAddress[]) {
   const subnet = network(server);
   if (!subnet) return { subnet: '', next: '' };
   const used = new Set([subnet.ip]);
-  for (const peer of peers) {
-    for (const raw of peer.address.split(',').map(v => v.trim()).filter(Boolean)) {
-      const item = network(raw);
-      if (!item || item.bits !== 32) return { subnet: `${format(subnet.start)}/${subnet.bits}`, next: '' };
-      used.add(item.ip);
-    }
+  const routed: Network[] = [];
+  for (const item of networks(peers)) {
+    if (item.bits === 32) used.add(item.ip);
+    else routed.push(item);
   }
   let ip = subnet.start + 1;
-  while (ip < subnet.end && used.has(ip)) ip++;
+  for (;; ip++) {
+    const inside = routed.find(item => ip >= item.start && ip <= item.end);
+    if (inside) ip = inside.end;
+    else if (ip >= subnet.end || !used.has(ip)) break;
+  }
   return { subnet: `${format(subnet.start)}/${subnet.bits}`, next: ip < subnet.end ? `${format(ip)}/32` : '' };
 }
 export function clientAddressIssue(server: string, peers: PeerAddress[], raw: string) {
-  if (!raw.trim()) {
-    if (peers.some(peer => peer.address.split(',').some(raw => { const used = network(raw.trim()); return !used || used.bits !== 32; })))
-      return 'Enter an IPv4 address in the VPN subnet, with /32.';
-    return clientAddressPreview(server, peers).next ? '' : 'No available client address in the server subnet';
-  }
+  if (!raw.trim()) return clientAddressPreview(server, peers).next ? '' : 'No available client address in the server subnet';
   const subnet = network(server), candidate = network(normalizeClientAddress(raw));
   if (!subnet || !candidate || candidate.bits !== 32 || candidate.ip <= subnet.start || candidate.ip >= subnet.end)
     return 'Enter an IPv4 address in the VPN subnet, with /32.';
   if (candidate.ip === subnet.ip) return 'This address belongs to the VPN server.';
-  for (const peer of peers) {
-    for (const raw of peer.address.split(',').map(v => v.trim()).filter(Boolean)) {
-      const used = network(raw);
-      if (!used || candidate.ip >= used.start && candidate.ip <= used.end) return 'Client address is already in use';
-    }
-  }
-  return '';
+  return networks(peers).some(used => candidate.ip >= used.start && candidate.ip <= used.end) ? 'Client address is already in use' : '';
 }

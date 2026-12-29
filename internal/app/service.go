@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/netip"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 )
@@ -30,7 +31,8 @@ type Service struct {
 	points                          []Point
 	historyErr                      string
 	wake                            chan struct{}
-	lastCleanup                     time.Time
+	lastCleanup, lastCheckpoint     time.Time
+	pendingUsage                    map[string]Usage
 }
 
 func NewService(store *Store, engine Engine, mode, version string) (*Service, error) {
@@ -163,6 +165,10 @@ func (s *Service) Event(level, action, detail string) {
 
 func (s *Service) setHistoryError(message string) { s.mu.Lock(); s.historyErr = message; s.mu.Unlock() }
 
+// Refresh updates the snapshot after a change, even if the browser has already
+// disconnected: a cancelled command must not look like a stopped interface.
+func (s *Service) Refresh(ctx context.Context) { s.Collect(context.WithoutCancel(ctx)) }
+
 func (s *Service) Collect(ctx context.Context) {
 	// Shared with mutations so snapshots never combine a new database with an
 	// old runtime configuration. One collector serves every browser.
@@ -178,7 +184,7 @@ func (s *Service) Collect(ctx context.Context) {
 		s.monitorError()
 		return
 	}
-	peers, err := s.store.Peers()
+	peers, err := s.loadPeers()
 	if err != nil {
 		s.monitorError()
 		return
@@ -302,7 +308,7 @@ func (s *Service) applyControl(ctx context.Context, old Server, oldPeers []Peer,
 	if err := s.engine.Apply(ctx, next, peers); err != nil {
 		return err
 	}
-	if err := s.store.SaveControl(next, peers); err != nil {
+	if err := s.saveControl(next, peers); err != nil {
 		if rollbackErr := s.engine.Apply(context.WithoutCancel(ctx), old, oldPeers); rollbackErr != nil {
 			return errors.New("Save and rollback failed; check configuration from the Linux console")
 		}
@@ -328,7 +334,7 @@ func (s *Service) CreatePeerWithOptions(ctx context.Context, name string, expire
 	if err != nil {
 		return PeerView{}, err
 	}
-	peers, err := s.store.Peers()
+	peers, err := s.loadPeers()
 	if err != nil {
 		return PeerView{}, err
 	}
@@ -389,18 +395,20 @@ func allocateIP(server Server, peers []Peer) (string, error) {
 		return "", err
 	}
 	used := map[netip.Addr]bool{prefix.Addr(): true}
+	routed := []netip.Prefix{}
 	for _, p := range peers {
 		for _, v := range splitCIDRs(p.Address) {
 			if pr, e := netip.ParsePrefix(v); e == nil {
-				if pr.Bits() != 32 {
-					return "", errors.New("Automatic IP allocation is disabled with routed subnets")
+				if pr.IsSingleIP() {
+					used[pr.Addr()] = true
+				} else if pr.Overlaps(prefix) {
+					routed = append(routed, pr)
 				}
-				used[pr.Addr()] = true
 			}
 		}
 	}
 	for ip := prefix.Masked().Addr().Next(); prefix.Contains(ip) && prefix.Contains(ip.Next()); ip = ip.Next() {
-		if !used[ip] {
+		if !used[ip] && !slices.ContainsFunc(routed, func(pr netip.Prefix) bool { return pr.Contains(ip) }) {
 			return ip.String() + "/32", nil
 		}
 	}
@@ -413,7 +421,7 @@ func (s *Service) ChangePeer(ctx context.Context, id string, enabled *bool, remo
 	if err != nil {
 		return err
 	}
-	old, err := s.store.Peers()
+	old, err := s.loadPeers()
 	if err != nil {
 		return err
 	}
@@ -456,7 +464,7 @@ func (s *Service) UpdateServer(ctx context.Context, input Server) error {
 	if err = input.Validate(); err != nil {
 		return err
 	}
-	peers, err := s.store.Peers()
+	peers, err := s.loadPeers()
 	if err != nil {
 		return err
 	}
@@ -470,6 +478,10 @@ func (s *Service) UpdateServer(ctx context.Context, input Server) error {
 				}
 			}
 		}
+	}
+	// Name, DNS, endpoint and client routes only shape client profiles.
+	if serverConfig(old, peers, true) == serverConfig(input, peers, true) {
+		return s.saveControl(input, peers)
 	}
 	if input.Port != old.Port && s.mode == "live" {
 		return s.changePort(ctx, old, input, peers)

@@ -98,7 +98,13 @@ func (s *Service) account(ctx context.Context, server Server, peers []Peer, runt
 	if apply {
 		err = s.applyControl(ctx, server, peers, server, next)
 	} else {
-		err = s.store.SaveControl(server, next)
+		s.pendingUsage = make(map[string]Usage, len(next))
+		for _, p := range next {
+			s.pendingUsage[p.ID] = p.Usage
+		}
+		if time.Since(s.lastCheckpoint) >= usageCheckpoint {
+			err = s.saveControl(server, next)
+		}
 	}
 	if err != nil {
 		return errors.New("Traffic accounting failed. Check quota enforcement.")
@@ -117,7 +123,7 @@ func (s *Service) monitorError() {
 func (s *Service) expire(ctx context.Context) {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
-	old, err := s.store.Peers()
+	old, err := s.loadPeers()
 	if err != nil {
 		s.monitorError()
 		return
@@ -161,7 +167,7 @@ func (s *Service) changeClients(ctx context.Context, c ClientChange) error {
 	if err != nil {
 		return err
 	}
-	old, err := s.store.Peers()
+	old, err := s.loadPeers()
 	if err != nil {
 		return err
 	}
@@ -215,7 +221,10 @@ func (s *Service) changeClients(ctx context.Context, c ClientChange) error {
 						return errors.New("A client with this name already exists")
 					}
 				}
-				if c.ExpiresAt != nil && (!c.ExpiresAt.After(now) || c.ExpiresAt.After(now.AddDate(5, 0, 0))) {
+				// Date inputs drop seconds. An untouched date must not block other edits.
+				if sameMinute(c.ExpiresAt, p.ExpiresAt) {
+					c.ExpiresAt = p.ExpiresAt
+				} else if c.ExpiresAt != nil && (!c.ExpiresAt.After(now) || c.ExpiresAt.After(now.AddDate(5, 0, 0))) {
 					return errors.New("Expiry must be in the future and within 5 years")
 				}
 				if c.Options != nil {
@@ -247,7 +256,7 @@ func (s *Service) changeClients(ctx context.Context, c ClientChange) error {
 		return errors.New("Client not found")
 	}
 	if c.Action == "edit" && serverConfig(server, old, true) == serverConfig(server, next, true) {
-		return s.store.SaveControl(server, next)
+		return s.saveControl(server, next)
 	}
 	return s.applyControl(ctx, server, old, server, next)
 }
@@ -265,8 +274,15 @@ func (s *HTTPServer) clients(w http.ResponseWriter, r *http.Request) {
 		level = "warning"
 	}
 	s.service.Event(level, "peer."+c.Action, fmt.Sprintf("Client operation %s (%d)", c.Action, len(c.IDs)))
-	s.service.Collect(r.Context())
+	s.service.Refresh(r.Context())
 	jsonResponse(w, 200, true)
+}
+
+func sameMinute(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Truncate(time.Minute).Equal(b.Truncate(time.Minute))
 }
 
 func networks(v string) string {
@@ -295,7 +311,7 @@ func (s *Service) importPlan(ctx context.Context, raw string, preview bool) (out
 	if err != nil {
 		return out, err
 	}
-	existing, err := s.store.Peers()
+	existing, err := s.loadPeers()
 	if err != nil {
 		return out, err
 	}
@@ -363,6 +379,19 @@ func (s *Service) importPlan(ctx context.Context, raw string, preview bool) (out
 			out.Retained++
 		}
 	}
+	names := map[string]bool{}
+	for _, p := range existing {
+		names[p.Name] = true
+	}
+	for i, n := 0, 1; i < len(peers); i++ {
+		if slices.ContainsFunc(existing, func(p Peer) bool { return p.ID == peers[i].ID }) {
+			continue
+		}
+		for ; names[fmt.Sprintf("Imported %d", n)]; n++ {
+		}
+		peers[i].Name = fmt.Sprintf("Imported %d", n)
+		names[peers[i].Name] = true
+	}
 	if _, _, e := parseImport(serverConfig(server, peers, true), server.Interface); e != nil {
 		return out, e
 	}
@@ -370,7 +399,7 @@ func (s *Service) importPlan(ctx context.Context, raw string, preview bool) (out
 		return out, errors.New("Client limit is 1024")
 	}
 	if !preview {
-		err = s.store.SaveControl(server, peers)
+		err = s.saveControl(server, peers)
 	}
 	return out, err
 }

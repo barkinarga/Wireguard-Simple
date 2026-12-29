@@ -158,19 +158,22 @@ func run() error {
 	}
 	var engine app.Engine = app.NewDemoEngine()
 	if *mode == "live" {
+		// Command output is parsed; keep it independent of the system language.
+		_ = os.Setenv("LC_ALL", "C")
 		engine = &app.LiveEngine{ConfigDir: *configDir}
 	}
 	service, err := app.NewService(store, engine, *mode, version)
 	if err != nil {
 		return err
 	}
-	server, err := app.NewHTTP(service, web.Files(), *origin, *cert != "" || len(*origin) >= 8 && (*origin)[:8] == "https://", trustedProxy)
+	server, err := app.NewHTTP(service, web.Files(), *origin, *cert != "" || strings.HasPrefix(*origin, "https://"), trustedProxy)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	go service.Run(ctx)
+	monitor := make(chan struct{})
+	go func() { defer close(monitor); service.Run(ctx) }()
 	scheme := "http"
 	if *cert != "" {
 		scheme = "https"
@@ -184,7 +187,15 @@ func run() error {
 	} else if !store.HasAdmin() {
 		fmt.Printf("First setup: read the private token file %s locally. Do not share it.\n", filepath.Join(absolute, "setup-token"))
 	}
-	return app.Serve(ctx, server.Handler(), *listen, *cert, *key)
+	err = app.Serve(ctx, server.Handler(), *listen, *cert, *key)
+	// Requests and polling have to finish before pending totals are saved and
+	// the deferred calls close the database and release the data lock.
+	cancel()
+	<-monitor
+	if flushErr := service.Flush(); flushErr != nil {
+		fmt.Fprintln(os.Stderr, "Could not save the latest traffic totals:", flushErr)
+	}
+	return err
 }
 func main() {
 	if err := run(); err != nil {

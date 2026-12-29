@@ -10,10 +10,12 @@
     "package:linux": "node scripts/package-linux.mjs",
     "test:package": "node --test tests/package-linux.test.mjs",
     "test:client-address": "node --test tests/client-address.test.mjs",
-    "test:i18n": "node --test tests/i18n.test.mjs"
+    "test:i18n": "node --test tests/i18n.test.mjs",
+    "test:ui": "node --test tests/ui.test.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
+    "playwright-core": "1.63.0",
     "typescript": "7.0.2"
   }
 }

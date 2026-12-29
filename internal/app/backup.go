@@ -155,7 +155,7 @@ func (s *HTTPServer) backup(w http.ResponseWriter, r *http.Request) {
 	}
 	svc.changeMu.Lock()
 	server, e := s.store.Server()
-	peers, pe := s.store.Peers()
+	peers, pe := svc.loadPeers()
 	if e != nil || pe != nil {
 		svc.changeMu.Unlock()
 		apiError(w, 500, "Cannot read VPN state")
@@ -189,6 +189,6 @@ func (s *HTTPServer) backup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	svc.Event("warning", "backup.restore", "VPN backup restored")
-	svc.Collect(r.Context())
+	svc.Refresh(r.Context())
 	jsonResponse(w, 200, true)
 }
